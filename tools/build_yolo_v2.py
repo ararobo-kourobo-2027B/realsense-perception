@@ -1,126 +1,67 @@
-"""Build the yolo_v2 dataset from extracted RealSense RGB + Depth pairs (floor-plane subtraction)."""
+#!/usr/bin/env python3
+"""床平面の深度引き算を使って YOLO 学習用 `yolo_v2` データセットを作成するスクリプト。
 
+すべてのしきい値と採用フレーム一覧は `config/dataset_tools.yaml` の `auto_label_v2` で管理します。
+"""
+
+import argparse
 import glob
 import os
 import shutil
+import sys
+from pathlib import Path
+
 import cv2
 import numpy as np
 
-ROOT = os.environ.get("REALSENSE_DATASETS", os.path.join(os.path.expanduser("~"), "realsense_datasets"))
-V1_ROOT = os.path.join(ROOT, "yolo_v1")
-V2_ROOT = os.path.join(ROOT, "yolo_v2")
-IMG_DIR = os.path.join(ROOT, "images")
-DEP_DIR = os.path.join(ROOT, "depth")
-PREV_DIR = os.path.join(ROOT, "previews")
+# リポジトリ直下を import パスに追加
+REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
 
-# Curated frames from bucket_test_05 (floor, transparent bucket only)
-B05_TRAIN = [
-    "05_0020", "05_0025", "05_0026", "05_0027", "05_0028", "05_0030",
-    "05_0046",
-    "05_0053", "05_0054", "05_0055", "05_0056",
-    "05_0063", "05_0064", "05_0065", "05_0066", "05_0067",
-    "05_0089", "05_0091", "05_0093", "05_0094", "05_0095", "05_0096",
-    "05_0100", "05_0102", "05_0103", "05_0104",
-]
-B05_VAL = [
-    "05_0031",
-    "05_0048",
-    "05_0057",
-    "05_0068", "05_0069",
-    "05_0105", "05_0106",
-]
-
-# Curated frames from bucket_test_06 (floor, blue ball inside transparent bucket)
-B06_TRAIN = [
-    "06_0001", "06_0003", "06_0005", "06_0007", "06_0009", "06_0011", "06_0012", "06_0013",
-    "06_0017", "06_0019", "06_0020", "06_0021", "06_0022",
-    "06_0032", "06_0033", "06_0034", "06_0035",
-    "06_0045", "06_0046", "06_0047", "06_0048",
-    "06_0064", "06_0065", "06_0066", "06_0072",
-]
-B06_VAL = [
-    "06_0015", "06_0016",
-    "06_0024", "06_0025",
-    "06_0036",
-    "06_0049", "06_0050",
-    "06_0073",
-]
-
-# Clean hard-negative frames (no bucket, no ball; includes blue tarp/crates)
-NEW_NEG_TRAIN = [
-    "05_0014", "05_0073", "05_0082", "05_0083", "05_0087",
-    "06_0027", "06_0042", "06_0055", "06_0076",
-]
-NEW_NEG_VAL = [
-    "05_0079", "06_0038", "06_0060",
-]
+from realsense_perception.config_loader import load_dataset_tools_config
+from realsense_perception.floor_plane import fit_floor_plane_invz
 
 
-def fit_floor_inv_depth(bgr: np.ndarray, dep: np.ndarray):
-    h, w = dep.shape
-    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    green = cv2.inRange(hsv, (42, 22, 40), (92, 160, 200))
-    green[: int(h * 0.25), :] = 0
-    valid = (green > 0) & (dep > 450) & (dep < 4500)
-    ys, xs = np.where(valid)
-    if len(xs) < 500:
-        return None
-
-    idx = np.linspace(0, len(xs) - 1, min(len(xs), 12000), dtype=int)
-    xs_s = xs[idx].astype(np.float64) / w
-    ys_s = ys[idx].astype(np.float64) / h
-    meas_mm = dep[ys[idx], xs[idx]].astype(np.float64)
-    invz = 1000.0 / meas_mm
-
-    A = np.column_stack([xs_s, ys_s, np.ones_like(xs_s)])
-    inliers = np.ones(len(invz), dtype=bool)
-    coef = None
-    for _ in range(4):
-        if inliers.sum() < 200:
-            break
-        coef, _, _, _ = np.linalg.lstsq(A[inliers], invz[inliers], rcond=None)
-        pred_mm = 1000.0 / np.clip(A @ coef, 1e-4, 10.0)
-        inliers = np.abs(meas_mm - pred_mm) < 75.0
-
-    if coef is None:
-        return None
-
-    ug, vg = np.meshgrid(np.arange(w, dtype=np.float64) / w, np.arange(h, dtype=np.float64) / h)
-    pred_inv = coef[0] * ug + coef[1] * vg + coef[2]
-    return np.where(pred_inv > 0.15, 1000.0 / np.maximum(pred_inv, 0.15), 9999.0)
+def _ellipse_kernel(size_px: int) -> np.ndarray:
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size_px, size_px))
 
 
-def find_blue_ball_on_floor(bgr: np.ndarray, dep: np.ndarray, floor_mm: np.ndarray):
+def find_blue_ball_on_floor(bgr: np.ndarray, dep: np.ndarray, floor_mm: np.ndarray, cfg: dict):
+    """床面より手前に飛び出た丸い青領域を検出し、ブルーシートの誤検出を避ける。"""
     h, w = bgr.shape[:2]
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    bmask = cv2.inRange(hsv, (88, 100, 45), (118, 255, 255))
-    above_floor = (dep > 200) & (dep < floor_mm - 55.0)
-    ball_mask = ((bmask > 0) & above_floor).astype(np.uint8) * 255
-    k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-    k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
-    ball_mask = cv2.morphologyEx(ball_mask, cv2.MORPH_OPEN, k_open)
-    ball_mask = cv2.morphologyEx(ball_mask, cv2.MORPH_CLOSE, k_close)
+    color_mask = cv2.inRange(hsv, tuple(cfg["hsv_low"]), tuple(cfg["hsv_high"]))
+    above_floor = (dep > cfg["min_depth_mm"]) & (dep < floor_mm - cfg["height_above_floor_mm"])
+    mask = ((color_mask > 0) & above_floor).astype(np.uint8) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, _ellipse_kernel(cfg["open_kernel_px"]))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _ellipse_kernel(cfg["close_kernel_px"]))
 
-    cnts, _ = cv2.findContours(ball_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    hue_lo, hue_hi = cfg["preferred_hue_range"]
+    border = cfg["border_margin_px"]
     best = None
     best_score = 0.0
-    for c in cnts:
+
+    for c in contours:
         area = cv2.contourArea(c)
-        if area < 200:
+        if area < cfg["min_area_px"]:
             continue
         bx, by, bw, bh = cv2.boundingRect(c)
-        if by < int(h * 0.14) or bx <= 8 or (bx + bw) >= w - 8 or bw > 220 or bh > 220:
+        if by < int(h * cfg["min_top_ratio"]) or bx <= border or (bx + bw) >= w - border:
+            continue
+        if bw > cfg["max_box_px"] or bh > cfg["max_box_px"]:
             continue
         aspect = min(bw, bh) / max(bw, bh)
-        if aspect < 0.62:
-            continue
         extent = area / max(1.0, bw * bh)
-        if extent < 0.48:
+        if aspect < cfg["min_aspect_ratio"] or extent < cfg["min_extent"]:
             continue
-        mask_c = np.zeros((h, w), dtype=np.uint8)
-        cv2.drawContours(mask_c, [c], -1, 255, -1)
-        med_h = float(np.median(hsv[:, :, 0][mask_c > 0]))
-        hue_bonus = 1.3 if 92 <= med_h <= 107 else 0.7
+
+        # ボール特有のティール寄り青色相を優先し、濃いブルーシートを抑制
+        c_mask = np.zeros((h, w), dtype=np.uint8)
+        cv2.drawContours(c_mask, [c], -1, 255, -1)
+        med_hue = float(np.median(hsv[:, :, 0][c_mask > 0]))
+        hue_bonus = cfg["preferred_hue_bonus"] if hue_lo <= med_hue <= hue_hi else cfg["other_hue_bonus"]
         score = area * extent * aspect * hue_bonus
         if score > best_score:
             best_score = score
@@ -128,79 +69,84 @@ def find_blue_ball_on_floor(bgr: np.ndarray, dep: np.ndarray, floor_mm: np.ndarr
     return best
 
 
-def find_bucket_on_floor(bgr: np.ndarray, dep: np.ndarray, floor_mm: np.ndarray, ball_box=None):
-    h, w = bgr.shape[:2]
-    closer = (dep > 200) & (dep < floor_mm - 75.0) & (floor_mm < 4200.0)
-    dropout = (dep == 0) & (floor_mm < 4000.0) & (floor_mm > 350.0)
-    mask = (closer | dropout).astype(np.uint8) * 255
-
-    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    green_floor = cv2.inRange(hsv, (42, 22, 40), (92, 160, 200))
-    blue_tarp = cv2.inRange(hsv, (100, 110, 40), (130, 255, 255))
-    floor_rows = np.where((green_floor > 0).mean(axis=1) > 0.20)[0]
-    y_horizon = int(floor_rows[0]) if len(floor_rows) > 0 else int(h * 0.30)
-    mask[: max(0, y_horizon - 130), :] = 0
-
-    k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-    k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k_open)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k_close)
-    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-    if ball_box is not None:
-        bl, bt, br, bb = ball_box
-        bcx, bcy = (bl + br) * 0.5, (bt + bb) * 0.5
-        best = None
-        best_area = 0.0
-        for c in cnts:
-            area = cv2.contourArea(c)
-            if area < 800:
-                continue
-            bx, by, bw, bh = cv2.boundingRect(c)
-            if bx - 15 <= bcx <= bx + bw + 15 and by - 25 <= bcy <= by + bh + 15 and area > best_area:
-                best_area = area
-                best = (bx, by, bx + bw, by + bh)
-        bw_b, bh_b = br - bl, bb - bt
-        if best is None:
-            return (
-                max(0, int(bl - bw_b * 0.28)),
-                max(0, int(bt - bh_b * 0.55)),
-                min(w - 1, int(br + bw_b * 0.28)),
-                min(h - 1, int(bb + bh_b * 0.22)),
-            )
-        bx0, by0, bx1, by1 = best
-        max_w, max_h = bw_b * 1.9, bh_b * 2.1
-        if (bx1 - bx0) > max_w:
-            cx = (bl + br) * 0.5
-            bx0, bx1 = max(bx0, int(cx - max_w * 0.5)), min(bx1, int(cx + max_w * 0.5))
-        if (by1 - by0) > max_h:
-            by0, by1 = max(by0, int(bb - max_h * 0.90)), min(by1, int(bb + bh_b * 0.30))
-        bx0 = min(bx0, max(0, int(bl - bw_b * 0.14)))
-        bx1 = max(bx1, min(w - 1, int(br + bw_b * 0.14)))
-        by0 = min(by0, max(0, int(bt - bh_b * 0.42)))
-        by1 = max(by1, min(h - 1, int(bb + bh_b * 0.12)))
-        return (max(0, bx0 - 2), max(0, by0 - 2), min(w - 1, bx1 + 2), min(h - 1, by1 + 2))
+def _find_bucket_with_ball(contours, ball_box, w: int, h: int, cfg: dict):
+    """検出済みボール枠を囲む最大の深度差分ブロックをバケツとして抽出する。"""
+    bl, bt, br, bb = ball_box
+    bcx, bcy = (bl + br) * 0.5, (bt + bb) * 0.5
+    bw_b, bh_b = br - bl, bb - bt
+    pad_x = cfg["match_pad_x_px"]
+    pad_top = cfg["match_pad_y_top_px"]
+    pad_bot = cfg["match_pad_y_bot_px"]
 
     best = None
-    best_score = 0.0
-    for c in cnts:
+    best_area = 0.0
+    for c in contours:
         area = cv2.contourArea(c)
-        if area < 900:
+        if area < cfg["min_area_px"]:
             continue
         bx, by, bw, bh = cv2.boundingRect(c)
-        if bw > 260 or bh > 280 or bx <= 6 or (bx + bw) >= w - 6:
+        if bx - pad_x <= bcx <= bx + bw + pad_x and by - pad_top <= bcy <= by + bh + pad_bot:
+            if area > best_area:
+                best_area = area
+                best = (bx, by, bx + bw, by + bh)
+
+    if best is None:
+        return (
+            max(0, int(bl - bw_b * cfg["fallback_pad_x_ratio"])),
+            max(0, int(bt - bh_b * cfg["fallback_pad_top_ratio"])),
+            min(w - 1, int(br + bw_b * cfg["fallback_pad_x_ratio"])),
+            min(h - 1, int(bb + bh_b * cfg["fallback_pad_bot_ratio"])),
+        )
+
+    bx0, by0, bx1, by1 = best
+    max_w = bw_b * cfg["max_width_ratio"]
+    max_h = bh_b * cfg["max_height_ratio"]
+    if (bx1 - bx0) > max_w:
+        cx = (bl + br) * 0.5
+        bx0 = max(bx0, int(cx - max_w * 0.5))
+        bx1 = min(bx1, int(cx + max_w * 0.5))
+    if (by1 - by0) > max_h:
+        by0 = max(by0, int(bb - max_h * cfg["clamped_top_ratio"]))
+        by1 = min(by1, int(bb + bh_b * cfg["clamped_bot_ratio"]))
+
+    bx0 = min(bx0, max(0, int(bl - bw_b * cfg["min_contain_x_ratio"])))
+    bx1 = max(bx1, min(w - 1, int(br + bw_b * cfg["min_contain_x_ratio"])))
+    by0 = min(by0, max(0, int(bt - bh_b * cfg["min_contain_top_ratio"])))
+    by1 = max(by1, min(h - 1, int(bb + bh_b * cfg["min_contain_bot_ratio"])))
+    pad = cfg["output_pad_px"]
+    return (max(0, bx0 - pad), max(0, by0 - pad), min(w - 1, bx1 + pad), min(h - 1, by1 + pad))
+
+
+def _find_bucket_only(contours, green_floor, blue_tarp, w: int, h: int, cfg: dict):
+    """空の透明バケツを、面積・形状・床支持率・ブルーシート除外から選ぶ。"""
+    border = cfg["border_margin_px"]
+    best = None
+    best_score = 0.0
+    for c in contours:
+        area = cv2.contourArea(c)
+        if area < cfg["min_area_px"]:
             continue
-        if float((blue_tarp[by : by + bh, bx : bx + bw] > 0).mean()) > 0.25:
+        bx, by, bw, bh = cv2.boundingRect(c)
+        if bw > cfg["max_width_px"] or bh > cfg["max_height_px"] or bx <= border or (bx + bw) >= w - border:
             continue
-        if bw / max(1.0, bh) > 1.55 or bh / max(1.0, bw) > 1.75:
+        if float((blue_tarp[by : by + bh, bx : bx + bw] > 0).mean()) > cfg["max_blue_tarp_ratio"]:
             continue
-        bot_band = green_floor[min(h - 1, by + bh - 8) : min(h, by + bh + 18), max(0, bx - 10) : min(w, bx + bw + 10)]
+        if bw / max(1.0, bh) > cfg["max_w_over_h"] or bh / max(1.0, bw) > cfg["max_h_over_w"]:
+            continue
+
+        sup_y0 = min(h - 1, by + bh - cfg["support_top_offset_px"])
+        sup_y1 = min(h, by + bh + cfg["support_bot_offset_px"])
+        sup_x0 = max(0, bx - cfg["support_pad_x_px"])
+        sup_x1 = min(w, bx + bw + cfg["support_pad_x_px"])
+        bot_band = green_floor[sup_y0:sup_y1, sup_x0:sup_x1]
         floor_support = float((bot_band > 0).mean()) if bot_band.size else 0.0
-        if floor_support < 0.25:
+        if floor_support < cfg["min_floor_support"]:
             continue
+
         cx_norm = (bx + bw * 0.5) / w
-        center_bonus = 1.0 - 0.5 * abs(cx_norm - 0.52)
-        score = area * (0.4 + floor_support) * (0.4 + (by + bh * 0.5) / h) * center_bonus
+        center_bonus = 1.0 - cfg["center_penalty_weight"] * abs(cx_norm - cfg["center_target_ratio"])
+        base = cfg["score_base_offset"]
+        score = area * (base + floor_support) * (base + (by + bh * 0.5) / h) * center_bonus
         if score > best_score:
             best_score = score
             best = (bx, by, bx + bw, by + bh)
@@ -208,77 +154,134 @@ def find_bucket_on_floor(bgr: np.ndarray, dep: np.ndarray, floor_mm: np.ndarray,
     if best is None:
         return None
     bx0, by0, bx1, by1 = best
-    return (max(0, bx0 - 3), max(0, by0 - 3), min(w - 1, bx1 + 3), min(h - 1, by1 + 3))
+    pad = cfg["output_pad_px"]
+    return (max(0, bx0 - pad), max(0, by0 - pad), min(w - 1, bx1 + pad), min(h - 1, by1 + pad))
 
 
-def to_yolo(cls_id, box, w, h):
+def find_bucket_on_floor(bgr: np.ndarray, dep: np.ndarray, floor_mm: np.ndarray, cfg: dict, ball_box=None):
+    """床平面より手前に飛び出た領域と深度抜け領域を合成し、透明バケツの枠を返す。"""
+    h, w = bgr.shape[:2]
+    closer = (
+        (dep > cfg["min_depth_mm"])
+        & (dep < floor_mm - cfg["height_above_floor_mm"])
+        & (floor_mm < cfg["closer_max_floor_mm"])
+    )
+    dropout = (dep == 0) & (floor_mm < cfg["dropout_max_floor_mm"]) & (floor_mm > cfg["dropout_min_floor_mm"])
+    mask = (closer | dropout).astype(np.uint8) * 255
+
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    green_floor = cv2.inRange(hsv, tuple(cfg["green_hsv_low"]), tuple(cfg["green_hsv_high"]))
+    blue_tarp = cv2.inRange(hsv, tuple(cfg["blue_tarp_hsv_low"]), tuple(cfg["blue_tarp_hsv_high"]))
+
+    floor_rows = np.where((green_floor > 0).mean(axis=1) > cfg["floor_row_ratio"])[0]
+    y_horizon = int(floor_rows[0]) if len(floor_rows) > 0 else int(h * cfg["default_horizon_ratio"])
+    mask[: max(0, y_horizon - cfg["horizon_up_margin_px"]), :] = 0
+
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, _ellipse_kernel(cfg["open_kernel_px"]))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _ellipse_kernel(cfg["close_kernel_px"]))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    if ball_box is not None:
+        return _find_bucket_with_ball(contours, ball_box, w, h, cfg["with_ball"])
+    return _find_bucket_only(contours, green_floor, blue_tarp, w, h, cfg["bucket_only"])
+
+
+def to_yolo_line(cls_id: int, box, w: int, h: int) -> str:
+    """画素座標 (x0, y0, x1, y1) を YOLO 正規化フォーマットへ変換する。"""
     x0, y0, x1, y1 = [max(0.0, min(float(lim), float(v))) for v, lim in zip(box, (w, h, w, h))]
     return f"{cls_id} {(x0 + x1) * 0.5 / w:.6f} {(y0 + y1) * 0.5 / h:.6f} {(x1 - x0) / w:.6f} {(y1 - y0) / h:.6f}"
 
 
 def main():
-    os.makedirs(PREV_DIR, exist_ok=True)
-    if os.path.isdir(V2_ROOT):
-        shutil.rmtree(V2_ROOT)
-    for split in ("train", "val"):
-        os.makedirs(os.path.join(V2_ROOT, "images", split), exist_ok=True)
-        os.makedirs(os.path.join(V2_ROOT, "labels", split), exist_ok=True)
+    parser = argparse.ArgumentParser(description="床平面引き算で yolo_v2 データセットを自動生成")
+    parser.add_argument(
+        "--root",
+        default=os.environ.get("REALSENSE_DATASETS", os.path.join(os.path.expanduser("~"), "realsense_datasets")),
+    )
+    parser.add_argument("--config", default=None, help="dataset_tools.yaml のパス")
+    args = parser.parse_args()
 
-    # Copy yolo_v1 if present
-    if os.path.isdir(V1_ROOT):
+    t_cfg = load_dataset_tools_config(args.config)
+    al_cfg = t_cfg.auto_label_v2
+    v1_root = os.path.join(args.root, "yolo_v1")
+    v2_root = os.path.join(args.root, "yolo_v2")
+    img_dir = os.path.join(args.root, "images")
+    dep_dir = os.path.join(args.root, "depth")
+
+    if os.path.isdir(v2_root):
+        shutil.rmtree(v2_root)
+    for split in ("train", "val"):
+        os.makedirs(os.path.join(v2_root, "images", split), exist_ok=True)
+        os.makedirs(os.path.join(v2_root, "labels", split), exist_ok=True)
+
+    # 既存の yolo_v1（机上カット）が存在すればそのまま引き継ぐ
+    if os.path.isdir(v1_root):
         for split in ("train", "val"):
-            for p in sorted(glob.glob(os.path.join(V1_ROOT, "images", split, "*.jpg"))):
+            for p in sorted(glob.glob(os.path.join(v1_root, "images", split, "*.jpg"))):
                 name = os.path.basename(p)
                 stem = os.path.splitext(name)[0]
-                shutil.copy2(p, os.path.join(V2_ROOT, "images", split, name))
+                shutil.copy2(p, os.path.join(v2_root, "images", split, name))
                 shutil.copy2(
-                    os.path.join(V1_ROOT, "labels", split, f"{stem}.txt"),
-                    os.path.join(V2_ROOT, "labels", split, f"{stem}.txt"),
+                    os.path.join(v1_root, "labels", split, f"{stem}.txt"),
+                    os.path.join(v2_root, "labels", split, f"{stem}.txt"),
                 )
 
+    frames = al_cfg.curated_frames
     splits = {
-        "train": [(s, "b05") for s in B05_TRAIN] + [(s, "b06") for s in B06_TRAIN] + [(s, "neg") for s in NEW_NEG_TRAIN],
-        "val": [(s, "b05") for s in B05_VAL] + [(s, "b06") for s in B06_VAL] + [(s, "neg") for s in NEW_NEG_VAL],
+        "train": (
+            [(s, "b05") for s in frames["b05_train"]]
+            + [(s, "b06") for s in frames["b06_train"]]
+            + [(s, "neg") for s in frames["neg_train"]]
+        ),
+        "val": (
+            [(s, "b05") for s in frames["b05_val"]]
+            + [(s, "b06") for s in frames["b06_val"]]
+            + [(s, "neg") for s in frames["neg_val"]]
+        ),
     }
 
     for split, items in splits.items():
         for stem, group in items:
-            bgr = cv2.imread(os.path.join(IMG_DIR, f"bucket_test_{stem}.jpg"))
-            dep = cv2.imread(os.path.join(DEP_DIR, f"bucket_test_{stem}.png"), cv2.IMREAD_UNCHANGED)
+            bgr = cv2.imread(os.path.join(img_dir, f"bucket_test_{stem}.jpg"))
+            dep = cv2.imread(os.path.join(dep_dir, f"bucket_test_{stem}.png"), cv2.IMREAD_UNCHANGED)
             boxes = []
             if group != "neg":
-                floor_mm = fit_floor_inv_depth(bgr, dep)
+                floor_mm = fit_floor_plane_invz(bgr, dep, al_cfg.floor_fit)
                 if floor_mm is not None:
                     if group == "b05":
-                        bkt = find_bucket_on_floor(bgr, dep, floor_mm)
+                        bkt = find_bucket_on_floor(bgr, dep, floor_mm, al_cfg.bucket_floor)
                         if bkt:
                             boxes.append((0, bkt))
                     elif group == "b06":
-                        ball = find_blue_ball_on_floor(bgr, dep, floor_mm)
+                        ball = find_blue_ball_on_floor(bgr, dep, floor_mm, al_cfg.blue_ball)
                         if ball:
                             boxes.append((1, ball))
-                        bkt = find_bucket_on_floor(bgr, dep, floor_mm, ball_box=ball)
+                        bkt = find_bucket_on_floor(bgr, dep, floor_mm, al_cfg.bucket_floor, ball_box=ball)
                         if bkt:
                             boxes.append((0, bkt))
+
             h, w = bgr.shape[:2]
             out_name = f"bucket_test_{stem}"
-            cv2.imwrite(os.path.join(V2_ROOT, "images", split, f"{out_name}.jpg"), bgr, [cv2.IMWRITE_JPEG_QUALITY, 95])
-            lines = [to_yolo(c, b, w, h) for c, b in boxes]
-            with open(os.path.join(V2_ROOT, "labels", split, f"{out_name}.txt"), "w", encoding="utf-8") as f:
+            cv2.imwrite(
+                os.path.join(v2_root, "images", split, f"{out_name}.jpg"),
+                bgr,
+                [cv2.IMWRITE_JPEG_QUALITY, al_cfg.jpeg_quality],
+            )
+            lines = [to_yolo_line(cid, box, w, h) for cid, box in boxes]
+            with open(os.path.join(v2_root, "labels", split, f"{out_name}.txt"), "w", encoding="utf-8") as f:
                 f.write("\n".join(lines) + ("\n" if lines else ""))
-        print(f"[{split}] wrote {len(items)} new items")
+        print(f"[{split}] 新規 {len(items)} 枚を書き出しました")
 
-    with open(os.path.join(V2_ROOT, "data.yaml"), "w", encoding="utf-8") as f:
+    names_yaml = "\n".join(f"  {k}: {v}" for k, v in sorted(al_cfg.class_names.items()))
+    with open(os.path.join(v2_root, "data.yaml"), "w", encoding="utf-8") as f:
         f.write(
-            f"path: {V2_ROOT}\n"
+            f"path: {v2_root}\n"
             f"train: images/train\n"
             f"val: images/val\n\n"
-            f"nc: 2\n"
-            f"names:\n"
-            f"  0: bucket\n"
-            f"  1: blue_ball\n"
+            f"nc: {len(al_cfg.class_names)}\n"
+            f"names:\n{names_yaml}\n"
         )
-    print(f"Saved {V2_ROOT}/data.yaml")
+    print(f"保存完了: {v2_root}/data.yaml")
 
 
 if __name__ == "__main__":

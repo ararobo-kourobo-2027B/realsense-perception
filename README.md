@@ -1,6 +1,6 @@
 # realsense-perception
 
-交流ロボコン2027「富士登山」向けの、**RealSense D435 カメラでバケツとボールを見つけて距離・位置を出す**リポジトリです（Ubuntu 24.04 / ROS 2 Jazzy）。
+交流ロボコン2027「富士登山」向けの、**RealSense D435 カメラでバケツとボールを見つけて距離・位置を出す ROS 2 パッケージ**です（Ubuntu 24.04 / ROS 2 Jazzy）。
 
 - シミュレータ: [ararobo-kourobo-2027B/robot-sim-unity](https://github.com/ararobo-kourobo-2027B/robot-sim-unity)
 
@@ -9,61 +9,97 @@
 - カメラ映像から **YOLO（AI）** でバケツ・ボールを見つけます。
 - **深度（Depth）** で「何 m 前・何 m 左右にあるか」を計算します。
 - 透明バケツで深度が抜けたときは、**床の位置計算（床面投影）** で自動で補います。
+- しきい値・トピック名・カメラの高さなどは、**すべて `config/perception.yaml` で変更**できます。
 
 ## いまできていること / これからやること
 
 - [x] RealSense D435 での撮影・rosbag 録画
-- [x] 2 クラス（`bucket` / `blue_ball`）の試作モデル学習（`weights/best.pt`・147 枚）
-- [x] 検証結果: `mAP50 = 1.000` / `mAP50-95 = 0.787`（RTX 3050 で約 80〜120 FPS）
-- [x] ROS 2 でリアルタイムに検出＋距離出力
+- [x] 2 クラス（`bucket` / `blue_ball`）の試作モデル学習（`weights/best.pt`・147 枚、`mAP50 = 1.000` / `mAP50-95 = 0.787`）
+- [x] 正式な ROS 2 パッケージ化（`colcon build` / `ros2 launch` 対応・設定 YAML 分離）
 - [ ] 赤ボール・赤/青の色画用紙入りバケツを追加して **4 クラス化**
 - [ ] Jetson Orin Nano 用に軽量化（TensorRT 変換）
 
 ## フォルダの中身
 
-| フォルダ | 中身 |
+| フォルダ / ファイル | 役割 |
 |---|---|
-| `weights/` | 学習済み AI モデル（`best.pt`） |
-| `perception/` | カメラ映像から検出・距離計算して ROS 2 で送るプログラム |
-| `tools/` | rosbag からの画像切り出し・ラベル確認（`review_labels.html`）・Colab 学習用ファイル |
-| `config/` | カメラ設定と学習用テンプレート |
+| `config/perception.yaml` | 認識・3D 推定・描画・RealSense 起動・トピック名の設定（日本語コメント付き） |
+| `config/dataset_tools.yaml` | rosbag 抽出・評価動画・仮ラベル作成の設定 |
+| `launch/perception.launch.py` | 実機カメラ（任意）＋認識ノードを一括起動 |
+| `realsense_perception/` | ROS 2 パッケージ本体（役割ごとにファイル分割） |
+| `realsense_perception/venv_bootstrap.py` | `~/yolo_venv` を自動で探して読み込む仕組み |
+| `realsense_perception/config_loader.py` | YAML 読み込み・パス解決・GPU/CPU 自動切替 |
+| `realsense_perception/image_codec.py` | ROS 画像メッセージのデコード（純 NumPy） |
+| `realsense_perception/floor_plane.py` | 緑床の平面推定・固定カメラの床面投影（`z = 0`） |
+| `realsense_perception/estimator_3d.py` | 深度＋床面投影ハイブリッド 3D 位置推定 |
+| `realsense_perception/visualizer.py` | 確認画像の枠描画・RViz マーカー生成 |
+| `realsense_perception/bag_reader.py` | MCAP rosbag 読み込み・RGB/Depth ペアリング |
+| `realsense_perception/yolo_3d_node.py` | リアルタイム ROS 2 ノード本体（`yolo_3d_node`） |
+| `realsense_perception/eval_bags.py` | rosbag 一括評価・動画出力（`eval_bags`） |
+| `weights/best.pt` | 学習済み AI モデル（5.5 MB） |
+| `tools/` | 画像切り出し・仮ラベル生成・ブラウザ枠修正（`review_labels.html`）・Colab 学習用 |
 
-## 使い方（最短手順）
+## セットアップ（どの PC でも同じ手順）
 
-### 1. 初回セットアップ
 ```bash
+# 1. 必要な ROS 2 / Python パッケージを入れる
 sudo apt update
 sudo apt install -y ros-jazzy-realsense2-camera ros-jazzy-realsense2-description \
-  ros-jazzy-image-transport-plugins ros-jazzy-vision-msgs python3-venv
+  ros-jazzy-image-transport-plugins ros-jazzy-vision-msgs python3-venv python3-yaml
 
-# ラグ・フレーム落ち防止（1 回だけ実行）
+# 2. ラグ・フレーム落ち防止（1 回だけ実行）
 echo -e "net.core.rmem_max=26214400\nnet.core.rmem_default=26214400" | sudo tee /etc/sysctl.d/99-ros2-udp.conf
 sudo sysctl --system
 
-# YOLO 用の Python 環境を作る
+# 3. YOLO 用の仮想環境を作る（ros2 launch から自動で見つかります）
 python3 -m venv ~/yolo_venv
 source ~/yolo_venv/bin/activate
 pip install -r requirements.txt
+deactivate
+
+# 4. ROS 2 ワークスペースに入れてビルド
+mkdir -p ~/ros2_ws/src
+cd ~/ros2_ws/src
+git clone https://github.com/ararobo-kourobo-2027B/realsense-perception.git
+cd ~/ros2_ws
+source /opt/ros/jazzy/setup.bash
+colcon build --symlink-install --packages-select realsense_perception
+source ~/ros2_ws/install/setup.bash
 ```
 
-### 2. 認識を動かす
-```bash
-# ターミナル 1: 認識ノード起動
-./perception/run_yolo3d_node.sh --ros-args -p conf_thresh:=0.65
+> 別の場所に仮想環境を作った場合は `export YOLO_VENV=/path/to/your_venv` を設定してください。
 
-# ターミナル 2: 録画データを流す（実機カメラ・Unity 起動中は不要）
+## 使い方
+
+### A. rosbag 再生 / Unity シミュレータで動かす
+```bash
+# ターミナル 1: 認識ノードだけ起動
+source /opt/ros/jazzy/setup.bash
+source ~/ros2_ws/install/setup.bash
+ros2 launch realsense_perception perception.launch.py conf_thresh:=0.65
+
+# ターミナル 2: 録画データを流す（Unity 起動中は不要）
 source /opt/ros/jazzy/setup.bash
 ros2 bag play ~/realsense_bags/bucket_test_06
 
-# ターミナル 3: 結果を見る
+# ターミナル 3: 枠と距離入りの映像を見る
 source /opt/ros/jazzy/setup.bash
 ros2 run rqt_image_view rqt_image_view /perception/debug_image/compressed
 ```
 
-> - GPU がある PC では自動で GPU、ない PC（ノート等）では自動で CPU を使います（CPU で重いときは `-p imgsz:=416` を付けると軽くなります）。
-> - ロボットにカメラを固定するときは `-p camera_height_m:=0.50 -p camera_pitch_deg:=25.0` のように高さと下向き角度を渡します。
+### B. 実機 RealSense カメラと一緒に起動する
+```bash
+source /opt/ros/jazzy/setup.bash
+source ~/ros2_ws/install/setup.bash
+ros2 launch realsense_perception perception.launch.py use_camera:=true conf_thresh:=0.65
+```
 
-### 3. RealSense で録画する
+### C. よくある調整（`config/perception.yaml` を編集 or 起動時引数）
+- GPU なしノートで重いとき: `imgsz:=416` を付ける（GPU/CPU は自動判定）
+- ロボットに固定搭載するとき: `camera_height_m:=0.50 camera_pitch_deg:=25.0`
+- 誤検出を減らしたいとき: `conf_thresh:=0.65`
+
+### D. RealSense で rosbag を録画する
 ```bash
 # ターミナル 1: カメラ起動（軽くするため点群 OFF・640x480 @ 15fps）
 source /opt/ros/jazzy/setup.bash
@@ -79,17 +115,21 @@ ros2 bag record -o bucket_test_01 \
   /camera/camera/aligned_depth_to_color/image_raw /camera/camera/aligned_depth_to_color/camera_info
 ```
 
-### 4. 再学習・Jetson 用変換
+### E. 再学習・評価・Jetson 用変換
 ```bash
-# rosbag から画像を切り出す
+# rosbag から画像・深度を切り出す
 source /opt/ros/jazzy/setup.bash
-python3 tools/extract_bags.py --bags ~/realsense_bags/bucket_test_05 ~/realsense_bags/bucket_test_06
+python3 ~/ros2_ws/src/realsense-perception/tools/extract_bags.py --bags ~/realsense_bags/bucket_test_05
 
-# GPU で学習（RTX 3050 4GB 例）
+# 録画データの一括評価 & MP4 動画出力
+source ~/ros2_ws/install/setup.bash
+ros2 run realsense_perception eval_bags --bags-dir ~/realsense_bags
+
+# GPU 学習（RTX 3050 4GB 例）
 source ~/yolo_venv/bin/activate
 yolo detect train data=/path/to/data.yaml model=yolo11n.pt epochs=80 imgsz=640 batch=8 device=0
 
-# Jetson 用に変換（変換後は -p model_path:=.../best.engine で読み込み）
+# Jetson 用 TensorRT 変換（変換後は model_path:=.../best.engine で起動）
 yolo export model=weights/best.pt format=engine imgsz=640 half=True
 ```
 
@@ -99,7 +139,7 @@ yolo export model=weights/best.pt format=engine imgsz=640 half=True
 |---|---|
 | `/perception/objects_json` | 見つけた物の種類・信頼度・前後/左右の距離（JSON） |
 | `/perception/markers` | RViz 表示用の 3D マーカー |
-| `/perception/debug_image/compressed` | 枠と距離入りの確認用映像（軽量） |
+| `/perception/debug_image/compressed` | 枠と距離入りの確認用映像（軽量 JPEG） |
 
 ## 注意・ライセンス
 

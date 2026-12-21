@@ -1,0 +1,212 @@
+# ==============================================================================
+# データセット作成・rosbag 抽出・オフライン評価ツール用 設定ファイル
+# ==============================================================================
+
+# rosbag 内のトピック名
+topics:
+  color: "/camera/camera/color/image_raw"
+  depth: "/camera/camera/aligned_depth_to_color/image_raw"
+  camera_info: "/camera/camera/color/camera_info"
+
+# MCAP rosbag 読み込み・RGB/Depth ペアリング設定
+bag:
+  storage_id: "mcap"
+  serialization_format: "cdr"
+  max_pair_dt_ms: 40.0             # カラーと深度の最大許容時刻差 [ms]
+  stale_leading_gap_s: 2.0         # 先頭フレームが次のフレームよりこれ以上古ければ破棄 [s]
+
+# tools/extract_bags.py: 鮮明フレーム抽出設定
+extract:
+  default_windows: 100             # 1 本の rosbag を何区間に分けて各最良フレームを拾うか
+  blur_threshold: 30.0             # Laplacian 分散のブレ下限（低いほどブレ画像）
+  dark_threshold: 15.0             # 平均輝度の暗転下限（真っ暗フレーム除外）
+  jpeg_quality: 95                 # 保存 JPG 品質（1〜100）
+
+# realsense_perception/eval_bags.py: オフライン一括評価・動画出力設定
+eval:
+  default_conf: 0.60               # 評価時の YOLO 信頼度下限
+  video_fps: 15.0                  # 出力 MP4 の FPS
+  video_codec: "mp4v"              # OpenCV FourCC コーデック
+  grid_tiles_per_bag: 4            # プレビュー一覧に並べる 1 bag あたりの枚数
+  grid_tile_width: 420             # グリッド各タイルの幅 [px]
+  grid_tile_height: 315            # グリッド各タイルの高さ [px]
+  grid_jpeg_quality: 92            # グリッド JPG 品質
+  grid_floor_quota: 2              # 混在時に FLOOR 例を優先選択する枚数
+  grid_depth_quota: 2              # 混在時に DEPTH 例を優先選択する枚数
+
+# tools/build_yolo_v2.py: 床平面引き算による仮ラベル生成設定
+auto_label_v2:
+  class_names:
+    0: "bucket"
+    1: "blue_ball"
+  jpeg_quality: 95
+
+  # 目視選定済みのフレーム ID（bucket_test_05 / 06）
+  curated_frames:
+    b05_train:
+      - "05_0020"
+      - "05_0025"
+      - "05_0026"
+      - "05_0027"
+      - "05_0028"
+      - "05_0030"
+      - "05_0046"
+      - "05_0053"
+      - "05_0054"
+      - "05_0055"
+      - "05_0056"
+      - "05_0063"
+      - "05_0064"
+      - "05_0065"
+      - "05_0066"
+      - "05_0067"
+      - "05_0089"
+      - "05_0091"
+      - "05_0093"
+      - "05_0094"
+      - "05_0095"
+      - "05_0096"
+      - "05_0100"
+      - "05_0102"
+      - "05_0103"
+      - "05_0104"
+    b05_val:
+      - "05_0031"
+      - "05_0048"
+      - "05_0057"
+      - "05_0068"
+      - "05_0069"
+      - "05_0105"
+      - "05_0106"
+    b06_train:
+      - "06_0001"
+      - "06_0003"
+      - "06_0005"
+      - "06_0007"
+      - "06_0009"
+      - "06_0011"
+      - "06_0012"
+      - "06_0013"
+      - "06_0017"
+      - "06_0019"
+      - "06_0020"
+      - "06_0021"
+      - "06_0022"
+      - "06_0032"
+      - "06_0033"
+      - "06_0034"
+      - "06_0035"
+      - "06_0045"
+      - "06_0046"
+      - "06_0047"
+      - "06_0048"
+      - "06_0064"
+      - "06_0065"
+      - "06_0066"
+      - "06_0072"
+    b06_val:
+      - "06_0015"
+      - "06_0016"
+      - "06_0024"
+      - "06_0025"
+      - "06_0036"
+      - "06_0049"
+      - "06_0050"
+      - "06_0073"
+    neg_train:
+      - "05_0014"
+      - "05_0073"
+      - "05_0082"
+      - "05_0083"
+      - "05_0087"
+      - "06_0027"
+      - "06_0042"
+      - "06_0055"
+      - "06_0076"
+    neg_val:
+      - "05_0079"
+      - "06_0038"
+      - "06_0060"
+
+  # 仮ラベル用の高精度床面推定設定
+  floor_fit:
+    hsv_low: [42, 22, 40]
+    hsv_high: [92, 160, 200]
+    ignore_top_ratio: 0.25
+    min_depth_mm: 450
+    max_depth_mm: 4500
+    min_pixels: 500
+    max_samples: 12000
+    min_inliers: 200
+    inlier_error_mm: 75.0
+    iterations: 4
+    min_inv_z: 0.15
+
+  # 青ボール検出パラメータ（ブルーシート誤検出対策込み）
+  blue_ball:
+    hsv_low: [88, 100, 45]
+    hsv_high: [118, 255, 255]
+    min_depth_mm: 200
+    height_above_floor_mm: 55.0
+    open_kernel_px: 3
+    close_kernel_px: 11
+    min_area_px: 200
+    min_top_ratio: 0.14
+    border_margin_px: 8
+    max_box_px: 220
+    min_aspect_ratio: 0.62
+    min_extent: 0.48
+    preferred_hue_range: [92, 107]
+    preferred_hue_bonus: 1.3
+    other_hue_bonus: 0.7
+
+  # 床置き透明バケツ検出パラメータ
+  bucket_floor:
+    min_depth_mm: 200
+    height_above_floor_mm: 75.0
+    closer_max_floor_mm: 4200.0
+    dropout_min_floor_mm: 350.0
+    dropout_max_floor_mm: 4000.0
+    green_hsv_low: [42, 22, 40]
+    green_hsv_high: [92, 160, 200]
+    blue_tarp_hsv_low: [100, 110, 40]
+    blue_tarp_hsv_high: [130, 255, 255]
+    floor_row_ratio: 0.20
+    default_horizon_ratio: 0.30
+    horizon_up_margin_px: 130
+    open_kernel_px: 5
+    close_kernel_px: 19
+    # ボール入りバケツ（アンカーあり）の制約
+    with_ball:
+      min_area_px: 800
+      match_pad_x_px: 15
+      match_pad_y_top_px: 25
+      match_pad_y_bot_px: 15
+      fallback_pad_x_ratio: 0.28
+      fallback_pad_top_ratio: 0.55
+      fallback_pad_bot_ratio: 0.22
+      max_width_ratio: 1.9
+      max_height_ratio: 2.1
+      clamped_top_ratio: 0.90
+      clamped_bot_ratio: 0.30
+      min_contain_x_ratio: 0.14
+      min_contain_top_ratio: 0.42
+      min_contain_bot_ratio: 0.12
+      output_pad_px: 2
+    # 空バケツ（アンカーなし）の制約
+    bucket_only:
+      min_area_px: 900
+      max_width_px: 260
+      max_height_px: 280
+      border_margin_px: 6
+      max_blue_tarp_ratio: 0.25
+      max_w_over_h: 1.55
+      max_h_over_w: 1.75
+      support_top_offset_px: 8
+      support_bot_offset_px: 18
+      support_pad_x_px: 10
+      min_floor_support: 0.25
+      center_target_ratio: 0.52
+      center_penalty_weight: 0.5
+      score_base_offset: 0.4
+      output_pad_px: 3

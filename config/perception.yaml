@@ -1,0 +1,120 @@
+# ==============================================================================
+# RealSense + YOLO11 + 深度/床面投影ハイブリッド 3D 認識 設定ファイル
+# ------------------------------------------------------------------------------
+# しきい値・トピック名・カメラの取付高さなどは、コードを書かずにこのファイルで変更できます。
+# launch 引数（conf_thresh:=0.65 など）を渡した項目だけは、起動時にそちらが優先されます。
+# ==============================================================================
+
+# ROS 2 トピック名
+topics:
+  color: "/camera/camera/color/image_raw"                        # 入力: カラー画像
+  depth: "/camera/camera/aligned_depth_to_color/image_raw"       # 入力: カラー位置合わせ済み深度画像
+  camera_info: "/camera/camera/color/camera_info"                # 入力: カメラ内部パラメータ
+  output_json: "/perception/objects_json"                        # 出力: 検出結果 JSON
+  output_markers: "/perception/markers"                          # 出力: RViz2 表示用 3D マーカー
+  output_debug_image: "/perception/debug_image/compressed"       # 出力: 枠・距離付き確認画像（圧縮 JPEG）
+
+# ROS 2 ノード動作設定
+ros:
+  node_name: "realsense_yolo_3d"
+  default_frame_id: "camera_color_optical_frame"   # ヘッダーに frame_id がない場合の既定値
+  qos_reliable: false                              # false=BEST_EFFORT（最新フレーム優先・低遅延）
+  sub_queue_depth: 1                               # 受信キュー数（1 で古い画像の滞留を防止）
+  pub_queue_depth: 10                              # JSON / MarkerArray の送信キュー数
+  debug_queue_depth: 1                             # 確認画像の送信キュー数
+  fps_ema_alpha: 0.2                               # FPS 表示の平滑化係数（0.0〜1.0、大きいほど敏感）
+
+# 実機 RealSense 起動設定（launch 時に use_camera:=true の場合に使用）
+realsense_camera:
+  color_profile: "640x480x15"    # 解像度xFPS（15fps に絞って CPU・帯域を節約）
+  depth_profile: "640x480x15"    # 解像度xFPS
+  align_depth: true              # 深度画素をカラー画像座標へ合わせる
+  enable_sync: true              # カラーと深度の撮影時刻を同期する
+  enable_pointcloud: false       # 点群配信は重いので OFF
+
+# YOLO 推論モデル設定
+model:
+  weights_path: "weights/best.pt"  # パッケージ基準の相対パス（絶対パスも指定可）
+  conf_thresh: 0.45                # 検出信頼度の下限（誤検出が多いときは 0.60〜0.65 に上げる）
+  imgsz: 640                       # 推論解像度 [px]（CPU で重いときは 416 にすると高速）
+  device: "auto"                   # "auto"=GPU優先・なければCPU / "0"=GPU0 / "cpu"=CPU固定
+  warmup_width: 640                # 起動時ウォームアップ用のダミー画像幅 [px]
+  warmup_height: 480               # 起動時ウォームアップ用のダミー画像高さ [px]
+
+# カメラ幾何・固定搭載設定
+camera:
+  fallback_focal_px: 617.4         # camera_info 受信前に仮で使う焦点距離 [px]
+  fixed_mount:
+    height_m: 0.0                  # 0.0=緑床から自動推定 / >0=ロボット固定時の床からの高さ [m]
+    pitch_deg: 25.0                # 固定カメラの下向き角度（俯角） [deg]
+    min_ray_denom: 0.001           # 水平線付近のゼロ割り防止しきい値
+    min_z_m: 0.15                  # 床面投影の有効距離下限 [m]
+    max_z_m: 6.0                   # 床面投影の有効距離上限 [m]
+
+# 手持ち rosbag 向け: 緑色の床面から平面 1/Z = a*u + b*v + c を自動推定する設定
+floor_fit:
+  hsv_low: [42, 22, 40]            # 緑床マスク HSV 下限 [H, S, V]
+  hsv_high: [92, 160, 200]         # 緑床マスク HSV 上限 [H, S, V]
+  ignore_top_ratio: 0.25           # 画面上部何割を壁・天井として除外するか
+  min_depth_mm: 450                # 床候補に使う深度下限 [mm]
+  max_depth_mm: 4500               # 床候補に使う深度上限 [mm]
+  min_pixels: 600                  # 推定開始に必要な床候補画素数の下限
+  max_samples: 4000                # 高速化のための最大サンプル画素数
+  min_inliers: 250                 # 採用に必要なインライア画素数の下限
+  inlier_error_mm: 75.0            # 平面からの許容誤差 [mm]
+  iterations: 3                    # 外れ値除去（反復最小二乗）の回数
+  min_inv_z: 0.15                  # 1/Z の下限（これ未満は遠すぎるため NaN）
+
+# 深度＋床面投影ハイブリッド 3D 推定の設定
+depth_3d:
+  min_m: 0.20                      # RealSense 深度の有効下限 [m]
+  max_m: 3.50                      # RealSense 深度の有効上限 [m]
+  min_valid_pixels: 10             # 深度を有効とみなす最小画素数
+  min_valid_ratio: 0.15            # 枠内 ROI の有効深度割合下限（未満は深度抜け扱い）
+  bucket_pierce_margin_m: 0.35     # バケツ深度が床面予測よりこれ以上奥なら突き抜け扱い [m]
+  floor_map_min_mm: 200.0          # 床面マップ値の有効下限 [mm]
+  floor_map_max_mm: 5000.0         # 床面マップ値の有効上限 [mm]
+  ball_class_keyword: "ball"       # ボール系クラスを判定する部分文字列（blue_ball / red_ball）
+  ball_core_ratio: 0.40            # ボール枠の中央何割の深度を参照するか（影エッジを除外）
+  bucket_core_ratio: 0.70          # バケツ枠の内側何割の深度を参照するか
+  bucket_percentile: 25.0          # バケツ手前壁を優先するためのパーセンタイル [%]
+  local_floor:                     # 机上など緑床がない場合に足元直下の深度を見る設定
+    offset_top_px: 2               # 枠下端から何 px 下から見るか
+    offset_bottom_px: 18           # 枠下端から何 px 下まで見るか
+    min_mm: 200                    # 有効深度下限 [mm]
+    max_mm: 3800                   # 有効深度上限 [mm]
+    min_pixels: 20                 # 採用に必要な最小有効画素数
+
+# 確認画像・RViz2 マーカー描画設定
+visualization:
+  jpeg_quality: 75                 # 圧縮確認画像の JPEG 品質（1〜100）
+  box_thickness: 2                 # 検出枠の線幅 [px]
+  font_scale_title: 0.48           # 1 行目（クラス名・信頼度・ソース）の文字サイズ
+  font_scale_detail: 0.46          # 2 行目（前後・左右距離）の文字サイズ
+  font_scale_fps: 0.55             # 左上 FPS 表示の文字サイズ
+  fps_box_size: [250, 30]          # FPS 背景ボックスのサイズ [幅, 高さ] [px]
+  label_bg_bgr: [20, 20, 20]       # ラベル背景色 [B, G, R]
+  detail_text_bgr: [240, 240, 240] # 距離文字色 [B, G, R]
+  fps_text_bgr: [0, 255, 255]      # FPS 文字色 [B, G, R]
+  class_colors_bgr:                # クラスごとの枠色 [B, G, R]
+    bucket: [0, 230, 0]
+    blue_ball: [255, 200, 0]
+    red_bucket: [0, 120, 255]
+    blue_bucket: [255, 160, 0]
+    red_ball: [40, 40, 255]
+  default_class_color_bgr: [255, 255, 0]
+  source_colors_bgr:               # 距離推定ソース別の文字色 [B, G, R]
+    DEPTH: [0, 220, 0]             # 深度センサー値
+    FLOOR: [0, 165, 255]           # 床面投影バックアップ
+    NONE: [0, 0, 255]              # 距離取得不可
+  marker:                          # RViz2 MarkerArray の形状・色設定
+    object_ns: "yolo_3d"
+    text_ns: "yolo_3d_text"
+    ball_diameter_m: 0.20          # フレンドボール 8 号の直径 [m]
+    bucket_diameter_m: 0.27        # バケツ PO-24A の外径目安 [m]
+    bucket_height_m: 0.25          # バケツ PO-24A の高さ目安 [m]
+    text_offset_y_m: 0.18          # ラベル文字の上オフセット [m]
+    text_height_m: 0.08            # ラベル文字サイズ [m]
+    ball_rgba: [0.1, 0.6, 1.0, 0.85]
+    bucket_rgba: [0.1, 0.9, 0.2, 0.65]
+    text_rgba: [1.0, 1.0, 1.0, 1.0]
