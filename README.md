@@ -44,9 +44,12 @@ ros2 launch realsense_perception perception.launch.py use_camera:=false
 # CPU モードに切り替え（既定は GPU）
 ros2 launch realsense_perception perception.launch.py use_cpu:=true
 
-# 確認映像（別ターミナル）
+# 確認映像（別ターミナル、「準備完了」が出てから実行）
+source /opt/ros/jazzy/setup.bash
 ros2 run rqt_image_view rqt_image_view /perception/debug_image
 ```
+
+> 圧縮映像を見たい場合は引数なしで `ros2 run rqt_image_view rqt_image_view` を開き、左上のプルダウンから `/perception/debug_image/compressed` を選んでください（引数に `/compressed` を直書きすると映りません）。
 
 ## 設定と出力トピック
 
