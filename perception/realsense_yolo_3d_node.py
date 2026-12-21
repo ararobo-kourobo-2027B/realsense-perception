@@ -17,6 +17,7 @@ import time
 import cv2
 import numpy as np
 import rclpy
+import torch
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
@@ -50,7 +51,7 @@ class RealSenseYolo3DNode(Node):
         self.declare_parameter("camera_info_topic", "/camera/camera/color/camera_info")
         self.declare_parameter("conf_thresh", 0.45)
         self.declare_parameter("imgsz", 640)
-        self.declare_parameter("device", "0")
+        self.declare_parameter("device", "auto")
         # 0.0 = auto green-floor plane fit (for handheld rosbags). >0 = fixed robot mount height [m].
         self.declare_parameter("camera_height_m", 0.0)
         self.declare_parameter("camera_pitch_deg", 25.0)
@@ -60,9 +61,17 @@ class RealSenseYolo3DNode(Node):
         model_path = self.get_parameter("model_path").value
         self.conf_thresh = float(self.get_parameter("conf_thresh").value)
         self.imgsz = int(self.get_parameter("imgsz").value)
-        self.device = str(self.get_parameter("device").value)
-        if self.device.isdigit():
-            self.device = int(self.device)
+        raw_device = str(self.get_parameter("device").value).strip()
+        if raw_device.lower() == "auto":
+            self.device = 0 if torch.cuda.is_available() else "cpu"
+        elif raw_device.isdigit():
+            if torch.cuda.is_available():
+                self.device = int(raw_device)
+            else:
+                self.get_logger().warn(f"CUDA unavailable; falling back from device={raw_device} to cpu")
+                self.device = "cpu"
+        else:
+            self.device = raw_device
         self.cam_height_m = float(self.get_parameter("camera_height_m").value)
         self.cam_pitch_deg = float(self.get_parameter("camera_pitch_deg").value)
         self.publish_debug = bool(self.get_parameter("publish_debug").value)

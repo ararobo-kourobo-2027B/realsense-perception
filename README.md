@@ -60,7 +60,8 @@ source /opt/ros/jazzy/setup.bash
 ros2 run rqt_image_view rqt_image_view /perception/debug_image/compressed
 ```
 
-> ロボットにカメラを固定するときは `-p camera_height_m:=0.50 -p camera_pitch_deg:=25.0` のように高さと下向き角度を渡します。
+> - GPU がある PC では自動で GPU、ない PC（ノート等）では自動で CPU を使います（CPU で重いときは `-p imgsz:=416` を付けると軽くなります）。
+> - ロボットにカメラを固定するときは `-p camera_height_m:=0.50 -p camera_pitch_deg:=25.0` のように高さと下向き角度を渡します。
 
 ### 3. RealSense で録画する
 ```bash

@@ -10,6 +10,7 @@ from collections import Counter
 import cv2
 import numpy as np
 import rosbag2_py
+import torch
 from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import CameraInfo, Image
 from ultralytics import YOLO
@@ -144,10 +145,16 @@ def main():
     parser.add_argument("--bags-dir", default=os.path.join(os.path.expanduser("~"), "realsense_bags"))
     parser.add_argument("--out-dir", default=os.path.join(os.path.expanduser("~"), "realsense_datasets", "perception"))
     parser.add_argument("--conf", type=float, default=0.60)
-    parser.add_argument("--device", default="0")
+    parser.add_argument("--device", default="auto")
     args = parser.parse_args()
 
-    device = int(args.device) if str(args.device).isdigit() else args.device
+    raw_dev = str(args.device).strip()
+    if raw_dev.lower() == "auto":
+        device = 0 if torch.cuda.is_available() else "cpu"
+    elif raw_dev.isdigit():
+        device = int(raw_dev) if torch.cuda.is_available() else "cpu"
+    else:
+        device = raw_dev
     vid_dir = os.path.join(args.out_dir, "videos")
     os.makedirs(vid_dir, exist_ok=True)
 
