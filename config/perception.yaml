@@ -18,7 +18,7 @@ topics:
 ros:
   node_name: "realsense_yolo_3d"
   default_frame_id: "camera_color_optical_frame"   # ヘッダーに frame_id がない場合の既定値
-  qos_reliable: false                              # false=BEST_EFFORT（最新フレーム優先・低遅延）
+  qos_reliable: true                               # true=RELIABLE（RealSense / rosbag の生画像を受信するために必要）
   sub_queue_depth: 1                               # 受信キュー数（1 で古い画像の滞留を防止）
   pub_queue_depth: 10                              # JSON / MarkerArray の送信キュー数
   debug_queue_depth: 1                             # 確認画像の送信キュー数

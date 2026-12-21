@@ -18,6 +18,7 @@ from dataclasses import replace
 import cv2
 import numpy as np
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import CameraInfo, CompressedImage, Image
@@ -230,6 +231,8 @@ class RealSenseYolo3DNode(Node):
 
     def _publish_results(self, msg: Image, frame_id: str, bgr: np.ndarray, dets):
         """検出結果を JSON / RViz マーカー / 圧縮確認画像として配信する。"""
+        if not rclpy.ok():
+            return
         payload = {
             "stamp": msg.header.stamp.sec + msg.header.stamp.nanosec / NS_PER_SEC,
             "frame_id": frame_id,
@@ -265,7 +268,7 @@ def main():
     node = RealSenseYolo3DNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
