@@ -45,7 +45,7 @@ ros2 launch realsense_perception perception.launch.py use_camera:=false
 ros2 launch realsense_perception perception.launch.py use_cpu:=true
 
 # 確認映像（別ターミナル）
-ros2 run rqt_image_view rqt_image_view /perception/debug_image/compressed
+ros2 run rqt_image_view rqt_image_view /perception/debug_image
 ```
 
 ## 設定と出力トピック
@@ -56,7 +56,7 @@ ros2 run rqt_image_view rqt_image_view /perception/debug_image/compressed
 |---|---|
 | `/perception/objects_json` | 検出結果・前後/左右の距離（JSON） |
 | `/perception/markers` | RViz 表示用の 3D マーカー |
-| `/perception/debug_image/compressed` | 枠・距離入りの確認映像 |
+| `/perception/debug_image`（＋`/compressed`） | 枠・距離入りの確認映像（購読時のみ配信） |
 
 ## フォルダ構成
 

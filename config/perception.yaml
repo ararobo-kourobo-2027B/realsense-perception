@@ -12,6 +12,7 @@ topics:
   camera_info: "/camera/camera/color/camera_info"                # 入力: カメラ内部パラメータ
   output_json: "/perception/objects_json"                        # 出力: 検出結果 JSON
   output_markers: "/perception/markers"                          # 出力: RViz2 表示用 3D マーカー
+  output_debug_image_raw: "/perception/debug_image"              # 出力: 枠・距離付き確認画像（非圧縮 Image、rqt_image_view 直接指定用）
   output_debug_image: "/perception/debug_image/compressed"       # 出力: 枠・距離付き確認画像（圧縮 JPEG）
 
 # ROS 2 ノード動作設定

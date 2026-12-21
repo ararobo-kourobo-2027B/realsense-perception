@@ -62,6 +62,7 @@ class TopicsConfig:
     camera_info: str
     output_json: str
     output_markers: str
+    output_debug_image_raw: str
     output_debug_image: str
 
 
@@ -228,6 +229,14 @@ def load_perception_config(config_path: Optional[str] = None) -> PerceptionConfi
     v = raw["visualization"]
     mk = v["marker"]
 
+    output_debug_image = str(t["output_debug_image"])
+    default_raw = (
+        output_debug_image[: -len("/compressed")]
+        if output_debug_image.endswith("/compressed")
+        else f"{output_debug_image}_raw"
+    )
+    output_debug_image_raw = str(t.get("output_debug_image_raw", default_raw))
+
     return PerceptionConfig(
         topics=TopicsConfig(
             color=str(t["color"]),
@@ -235,7 +244,8 @@ def load_perception_config(config_path: Optional[str] = None) -> PerceptionConfi
             camera_info=str(t["camera_info"]),
             output_json=str(t["output_json"]),
             output_markers=str(t["output_markers"]),
-            output_debug_image=str(t["output_debug_image"]),
+            output_debug_image_raw=output_debug_image_raw,
+            output_debug_image=output_debug_image,
         ),
         ros=RosConfig(
             node_name=str(r["node_name"]),

@@ -127,6 +127,13 @@ class RealSenseYolo3DNode(Node):
         self.pub_markers = self.create_publisher(
             MarkerArray, self.cfg.topics.output_markers, self.cfg.ros.pub_queue_depth
         )
+        self.pub_debug_raw = (
+            self.create_publisher(
+                Image, self.cfg.topics.output_debug_image_raw, self.cfg.ros.debug_queue_depth
+            )
+            if self.publish_debug
+            else None
+        )
         self.pub_debug = (
             self.create_publisher(
                 CompressedImage, self.cfg.topics.output_debug_image, self.cfg.ros.debug_queue_depth
@@ -252,15 +259,27 @@ class RealSenseYolo3DNode(Node):
         )
         self.pub_markers.publish(markers)
 
-        if self.pub_debug is not None:
+        need_raw = self.pub_debug_raw is not None and self.pub_debug_raw.get_subscription_count() > 0
+        need_comp = self.pub_debug is not None and self.pub_debug.get_subscription_count() > 0
+        if need_raw or need_comp:
             vis = draw_overlay(bgr, dets, self.cfg.visualization, fps_text=f"YOLO+3D | {self._last_fps:.1f} FPS")
-            ok, buf = cv2.imencode(".jpg", vis, [cv2.IMWRITE_JPEG_QUALITY, self.cfg.visualization.jpeg_quality])
-            if ok:
-                cm = CompressedImage()
-                cm.header = msg.header
-                cm.format = "jpeg"
-                cm.data = buf.tobytes()
-                self.pub_debug.publish(cm)
+            if need_raw:
+                raw_msg = Image()
+                raw_msg.header = msg.header
+                raw_msg.height, raw_msg.width = vis.shape[:2]
+                raw_msg.encoding = "bgr8"
+                raw_msg.is_bigendian = False
+                raw_msg.step = vis.shape[1] * 3
+                raw_msg.data = vis.tobytes()
+                self.pub_debug_raw.publish(raw_msg)
+            if need_comp:
+                ok, buf = cv2.imencode(".jpg", vis, [cv2.IMWRITE_JPEG_QUALITY, self.cfg.visualization.jpeg_quality])
+                if ok:
+                    cm = CompressedImage()
+                    cm.header = msg.header
+                    cm.format = "jpeg"
+                    cm.data = buf.tobytes()
+                    self.pub_debug.publish(cm)
 
 
 def main():
