@@ -1,0 +1,31 @@
+# IDE / build
+.vscode/
+**/build/
+**/install/
+**/log/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+yolo_venv/
+
+# Datasets, rosbags, videos, training outputs
+runs/
+datasets/
+bags/
+videos/
+previews/
+*.mcap
+*.db3
+*.mp4
+*.avi
+*.zip
+
+# Base/exported YOLO weights (keep trained weights/best.pt)
+yolo11*.pt
+yolov8*.pt
+*.engine
+*.onnx
+!weights/best.pt

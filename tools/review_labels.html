@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <title>YOLO ラベル確認・修正ツール (yolo_v1)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #181a1f; color: #e6e8ee; display: flex; flex-direction: column; height: 100vh; }
+    header { padding: 10px 14px; background: #22252c; border-bottom: 1px solid #323640; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
+    button, select, label.btn { background: #303540; color: #e6e8ee; border: 1px solid #454b5a; border-radius: 6px; padding: 6px 10px; cursor: pointer; font-size: 13px; }
+    button:hover, label.btn:hover { background: #3c4250; }
+    button.primary { background: #2563eb; border-color: #3b82f6; }
+    button.danger { background: #7f1d1d; border-color: #b91c1c; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    main { flex: 1; display: flex; overflow: hidden; }
+    #sidebar { width: 230px; background: #1f2228; border-right: 1px solid #323640; overflow-y: auto; font-size: 12px; }
+    .item { padding: 6px 10px; cursor: pointer; border-bottom: 1px solid #282c34; display: flex; justify-content: space-between; }
+    .item:hover { background: #2a2f3a; }
+    .item.active { background: #1d4ed8; color: #fff; }
+    #stage { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; position: relative; overflow: auto; padding: 12px; }
+    canvas { border: 1px solid #3d4350; background: #000; cursor: crosshair; max-width: 100%; max-height: 100%; }
+    #status { padding: 6px 14px; background: #22252c; border-top: 1px solid #323640; font-size: 12px; color: #b5bcc9; display: flex; justify-content: space-between; gap: 12px; }
+    .badge-0 { color: #4ade80; }
+    .badge-1 { color: #38bdf8; }
+    input[type="file"] { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <button id="btnOpenFS" class="primary">フォルダを開く (直接保存)</button>
+    <label class="btn" title="Firefox等向け">フォルダ読込 (DL保存)<input id="inputDir" type="file" webkitdirectory multiple /></label>
+    <select id="splitSel">
+      <option value="all">train + val</option>
+      <option value="train">train のみ</option>
+      <option value="val">val のみ</option>
+    </select>
+    <select id="clsSel">
+      <option value="0">0: bucket (緑)</option>
+      <option value="1">1: blue_ball (青)</option>
+    </select>
+    <button id="btnPrev" disabled>← 前へ (A)</button>
+    <button id="btnNext" disabled>次へ → (D)</button>
+    <button id="btnUndo" disabled>1つ戻す (Z)</button>
+    <button id="btnClear" class="danger" disabled>全枠消去</button>
+    <button id="btnSave" class="primary" disabled>保存 (S)</button>
+  </header>
+  <main>
+    <aside id="sidebar"></aside>
+    <section id="stage">
+      <canvas id="cv" width="640" height="480"></canvas>
+    </section>
+  </main>
+  <div id="status">
+    <span id="msg">「フォルダを開く」で <code>yolo_v1</code> フォルダを選択してください。</span>
+    <span>操作: ドラッグ=枠追加 / 右クリック(枠内)=削除 / A・D=移動 / 0・1=クラス切替 / S=保存</span>
+  </div>
+
+<script>
+const CLASSES = { 0: { name: 'bucket', color: '#22c55e' }, 1: { name: 'blue_ball', color: '#38bdf8' } };
+let records = []; // { split, stem, imgFile, imgHandle, labelHandle, boxes: [{cls,cx,cy,w,h}], dirty }
+let curIdx = -1;
+let curImg = null;
+let drawStart = null;
+let dragPos = null;
+let useFS = false;
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const sidebar = document.getElementById('sidebar');
+const msgEl = document.getElementById('msg');
+const clsSel = document.getElementById('clsSel');
+const splitSel = document.getElementById('splitSel');
+
+function setMsg(t) { msgEl.innerHTML = t; }
+
+function parseYolo(text) {
+  return text.trim().split(/\r?\n/).filter(Boolean).map(line => {
+    const p = line.trim().split(/\s+/).map(Number);
+    return { cls: p[0], cx: p[1], cy: p[2], w: p[3], h: p[4] };
+  });
+}
+
+function serializeYolo(boxes) {
+  if (!boxes.length) return '';
+  return boxes.map(b => `${b.cls} ${b.cx.toFixed(6)} ${b.cy.toFixed(6)} ${b.w.toFixed(6)} ${b.h.toFixed(6)}`).join('\n') + '\n';
+}
+
+function visibleRecords() {
+  const s = splitSel.value;
+  return records.map((r, i) => ({ r, i })).filter(x => s === 'all' || x.r.split === s);
+}
+
+function renderSidebar() {
+  sidebar.innerHTML = '';
+  for (const { r, i } of visibleRecords()) {
+    const div = document.createElement('div');
+    div.className = 'item' + (i === curIdx ? ' active' : '');
+    const lbl = `${r.split}/${r.stem.replace('bucket_test_', '')}`;
+    div.innerHTML = `<span>${lbl}${r.dirty ? ' *' : ''}</span><span>${r.boxes.length}</span>`;
+    div.onclick = () => selectRecord(i);
+    sidebar.appendChild(div);
+  }
+}
+
+async function selectRecord(idx) {
+  if (idx < 0 || idx >= records.length) return;
+  curIdx = idx;
+  const r = records[idx];
+  const file = r.imgHandle ? await r.imgHandle.getFile() : r.imgFile;
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    curImg = img;
+    cv.width = img.naturalWidth;
+    cv.height = img.naturalHeight;
+    redraw();
+    URL.revokeObjectURL(url);
+  };
+  img.src = url;
+  renderSidebar();
+  updateButtons();
+  setMsg(`${r.split}/${r.stem}.jpg — 枠数: ${r.boxes.length}${r.dirty ? ' (未保存)' : ''}`);
+}
+
+function updateButtons() {
+  const ok = curIdx >= 0;
+  document.getElementById('btnPrev').disabled = !ok;
+  document.getElementById('btnNext').disabled = !ok;
+  document.getElementById('btnUndo').disabled = !ok;
+  document.getElementById('btnClear').disabled = !ok;
+  document.getElementById('btnSave').disabled = !ok;
+}
+
+function redraw() {
+  if (!curImg) return;
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.drawImage(curImg, 0, 0);
+  const r = records[curIdx];
+  for (const b of r.boxes) {
+    const meta = CLASSES[b.cls] || { name: String(b.cls), color: '#facc15' };
+    const x = (b.cx - b.w / 2) * cv.width;
+    const y = (b.cy - b.h / 2) * cv.height;
+    const w = b.w * cv.width;
+    const h = b.h * cv.height;
+    ctx.strokeStyle = meta.color;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, y, w, h);
+    ctx.fillStyle = meta.color;
+    const label = meta.name;
+    ctx.font = 'bold 13px sans-serif';
+    const tw = ctx.measureText(label).width + 6;
+    ctx.fillRect(x, Math.max(0, y - 18), tw, 18);
+    ctx.fillStyle = '#000';
+    ctx.fillText(label, x + 3, Math.max(13, y - 5));
+  }
+  if (drawStart && dragPos) {
+    const x = Math.min(drawStart.x, dragPos.x);
+    const y = Math.min(drawStart.y, dragPos.y);
+    const w = Math.abs(dragPos.x - drawStart.x);
+    const h = Math.abs(dragPos.y - drawStart.y);
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = CLASSES[Number(clsSel.value)].color;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, y, w, h);
+    ctx.setLineDash([]);
+  }
+}
+
+function canvasPoint(ev) {
+  const rect = cv.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(cv.width, (ev.clientX - rect.left) * (cv.width / rect.width))),
+    y: Math.max(0, Math.min(cv.height, (ev.clientY - rect.top) * (cv.height / rect.height))),
+  };
+}
+
+cv.addEventListener('mousedown', ev => {
+  if (curIdx < 0 || ev.button !== 0) return;
+  drawStart = canvasPoint(ev);
+  dragPos = drawStart;
+});
+cv.addEventListener('mousemove', ev => {
+  if (!drawStart) return;
+  dragPos = canvasPoint(ev);
+  redraw();
+});
+cv.addEventListener('mouseup', ev => {
+  if (!drawStart || ev.button !== 0) return;
+  const end = canvasPoint(ev);
+  const x0 = Math.min(drawStart.x, end.x), x1 = Math.max(drawStart.x, end.x);
+  const y0 = Math.min(drawStart.y, end.y), y1 = Math.max(drawStart.y, end.y);
+  drawStart = null; dragPos = null;
+  if (x1 - x0 >= 6 && y1 - y0 >= 6) {
+    records[curIdx].boxes.push({
+      cls: Number(clsSel.value),
+      cx: ((x0 + x1) / 2) / cv.width,
+      cy: ((y0 + y1) / 2) / cv.height,
+      w: (x1 - x0) / cv.width,
+      h: (y1 - y0) / cv.height,
+    });
+    records[curIdx].dirty = true;
+    renderSidebar();
+  }
+  redraw();
+});
+cv.addEventListener('contextmenu', ev => {
+  ev.preventDefault();
+  if (curIdx < 0) return;
+  const p = canvasPoint(ev);
+  const boxes = records[curIdx].boxes;
+  for (let i = boxes.length - 1; i >= 0; i--) {
+    const b = boxes[i];
+    const x0 = (b.cx - b.w / 2) * cv.width, x1 = (b.cx + b.w / 2) * cv.width;
+    const y0 = (b.cy - b.h / 2) * cv.height, y1 = (b.cy + b.h / 2) * cv.height;
+    if (p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1) {
+      boxes.splice(i, 1);
+      records[curIdx].dirty = true;
+      renderSidebar();
+      redraw();
+      setMsg(`枠を削除しました（残り ${boxes.length}）`);
+      return;
+    }
+  }
+});
+
+async function saveCurrent() {
+  if (curIdx < 0) return;
+  const r = records[curIdx];
+  const text = serializeYolo(r.boxes);
+  if (useFS && r.labelHandle) {
+    const w = await r.labelHandle.createWritable();
+    await w.write(text);
+    await w.close();
+    r.dirty = false;
+    renderSidebar();
+    setMsg(`保存しました: labels/${r.split}/${r.stem}.txt`);
+  } else {
+    const blob = new Blob([text], { type: 'text/plain' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${r.stem}.txt`;
+    a.click();
+    r.dirty = false;
+    renderSidebar();
+    setMsg(`ダウンロードしました: ${r.stem}.txt（labels/${r.split}/ に上書きしてください）`);
+  }
+}
+
+function step(delta) {
+  const vis = visibleRecords();
+  if (!vis.length) return;
+  const pos = vis.findIndex(x => x.i === curIdx);
+  const next = vis[(pos + delta + vis.length) % vis.length].i;
+  selectRecord(next);
+}
+
+document.getElementById('btnPrev').onclick = () => step(-1);
+document.getElementById('btnNext').onclick = () => step(1);
+document.getElementById('btnUndo').onclick = () => {
+  if (curIdx < 0 || !records[curIdx].boxes.length) return;
+  records[curIdx].boxes.pop();
+  records[curIdx].dirty = true;
+  renderSidebar(); redraw();
+};
+document.getElementById('btnClear').onclick = () => {
+  if (curIdx < 0) return;
+  records[curIdx].boxes = [];
+  records[curIdx].dirty = true;
+  renderSidebar(); redraw();
+};
+document.getElementById('btnSave').onclick = saveCurrent;
+splitSel.onchange = renderSidebar;
+
+window.addEventListener('keydown', ev => {
+  if (curIdx < 0) return;
+  if (ev.key === 'a' || ev.key === 'ArrowLeft') step(-1);
+  else if (ev.key === 'd' || ev.key === 'ArrowRight') step(1);
+  else if (ev.key === '0') clsSel.value = '0';
+  else if (ev.key === '1') clsSel.value = '1';
+  else if (ev.key === 'z' || ev.key === 'Z') document.getElementById('btnUndo').click();
+  else if (ev.key === 's' || ev.key === 'S') { ev.preventDefault(); saveCurrent(); }
+});
+
+document.getElementById('btnOpenFS').onclick = async () => {
+  if (!window.showDirectoryPicker) {
+    alert('このブラウザは直接保存に未対応です。「フォルダ読込 (DL保存)」か Chrome を使用してください。');
+    return;
+  }
+  const root = await window.showDirectoryPicker({ mode: 'readwrite' });
+  const imgRoot = await root.getDirectoryHandle('images');
+  const lblRoot = await root.getDirectoryHandle('labels');
+  records = [];
+  for (const split of ['train', 'val']) {
+    let iDir, lDir;
+    try {
+      iDir = await imgRoot.getDirectoryHandle(split);
+      lDir = await lblRoot.getDirectoryHandle(split);
+    } catch { continue; }
+    const entries = [];
+    for await (const [name, handle] of iDir.entries()) {
+      if (handle.kind === 'file' && /\.(jpe?g|png)$/i.test(name)) entries.push([name, handle]);
+    }
+    entries.sort((a, b) => a[0].localeCompare(b[0]));
+    for (const [name, imgHandle] of entries) {
+      const stem = name.replace(/\.[^.]+$/, '');
+      const labelHandle = await lDir.getFileHandle(`${stem}.txt`, { create: true });
+      const text = await (await labelHandle.getFile()).text();
+      records.push({ split, stem, imgHandle, labelHandle, boxes: parseYolo(text), dirty: false });
+    }
+  }
+  useFS = true;
+  if (records.length) selectRecord(0);
+  else setMsg('images/train または val に画像が見つかりませんでした。');
+};
+
+document.getElementById('inputDir').onchange = async ev => {
+  const files = Array.from(ev.target.files);
+  const labelMap = new Map();
+  const imgItems = [];
+  for (const f of files) {
+    const p = f.webkitRelativePath.replace(/\\/g, '/');
+    const mImg = p.match(/images\/(train|val)\/([^/]+)\.(jpe?g|png)$/i);
+    if (mImg) imgItems.push({ split: mImg[1], stem: mImg[2], file: f });
+    const mLbl = p.match(/labels\/(train|val)\/([^/]+)\.txt$/i);
+    if (mLbl) labelMap.set(`${mLbl[1]}/${mLbl[2]}`, f);
+  }
+  imgItems.sort((a, b) => (a.split + a.stem).localeCompare(b.split + b.stem));
+  records = [];
+  for (const item of imgItems) {
+    const lf = labelMap.get(`${item.split}/${item.stem}`);
+    const boxes = lf ? parseYolo(await lf.text()) : [];
+    records.push({ split: item.split, stem: item.stem, imgFile: item.file, boxes, dirty: false });
+  }
+  useFS = false;
+  if (records.length) selectRecord(0);
+  else setMsg('yolo_v1 フォルダを選んでください。');
+};
+</script>
+</body>
+</html>

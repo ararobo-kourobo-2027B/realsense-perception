@@ -1,0 +1,9 @@
+# Copy and set `path` to your extracted dataset directory before running `yolo detect train`.
+path: /path/to/realsense_datasets/yolo_v2
+train: images/train
+val: images/val
+
+nc: 2
+names:
+  0: bucket
+  1: blue_ball
