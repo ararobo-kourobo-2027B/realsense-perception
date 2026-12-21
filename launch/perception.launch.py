@@ -19,7 +19,14 @@ import yaml
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import (
+    DeclareLaunchArgument,
+    IncludeLaunchDescription,
+    OpaqueFunction,
+    PopLaunchConfigurations,
+    PushLaunchConfigurations,
+    ResetLaunchConfigurations,
+)
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
@@ -44,17 +51,23 @@ def _build_actions(context):
     )
     if use_camera:
         rs_share = get_package_share_directory("realsense2_camera")
-        actions.append(
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(os.path.join(rs_share, "launch", "rs_launch.py")),
-                launch_arguments={
-                    "rgb_camera.color_profile": str(rs_cfg["color_profile"]),
-                    "depth_module.depth_profile": str(rs_cfg["depth_profile"]),
-                    "align_depth.enable": str(rs_cfg["align_depth"]).lower(),
-                    "enable_sync": str(rs_cfg["enable_sync"]).lower(),
-                    "pointcloud.enable": str(rs_cfg["enable_pointcloud"]).lower(),
-                }.items(),
-            )
+        actions.extend(
+            [
+                # rs_launch.py の同名引数（config_file 等）との衝突・未対応引数警告を防ぐため一時退避
+                PushLaunchConfigurations(),
+                ResetLaunchConfigurations(),
+                IncludeLaunchDescription(
+                    PythonLaunchDescriptionSource(os.path.join(rs_share, "launch", "rs_launch.py")),
+                    launch_arguments={
+                        "rgb_camera.color_profile": str(rs_cfg["color_profile"]),
+                        "depth_module.depth_profile": str(rs_cfg["depth_profile"]),
+                        "align_depth.enable": str(rs_cfg["align_depth"]).lower(),
+                        "enable_sync": str(rs_cfg["enable_sync"]).lower(),
+                        "pointcloud.enable": str(rs_cfg["enable_pointcloud"]).lower(),
+                    }.items(),
+                ),
+                PopLaunchConfigurations(),
+            ]
         )
 
     # 明示指定された launch 引数のみノードパラメータとして上書き（未指定は YAML を使用）
