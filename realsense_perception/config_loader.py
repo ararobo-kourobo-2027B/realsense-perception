@@ -90,7 +90,9 @@ class RealSenseCameraConfig:
 class ModelConfig:
     weights_path: str
     conf_thresh: float
+    use_cpu: bool
     imgsz: int
+    cpu_imgsz: int
     device: str
     warmup_width: int
     warmup_height: int
@@ -255,7 +257,9 @@ def load_perception_config(config_path: Optional[str] = None) -> PerceptionConfi
         model=ModelConfig(
             weights_path=resolve_asset_path(str(m["weights_path"])),
             conf_thresh=float(m["conf_thresh"]),
+            use_cpu=bool(m.get("use_cpu", False)),
             imgsz=int(m["imgsz"]),
+            cpu_imgsz=int(m.get("cpu_imgsz", m["imgsz"])),
             device=str(m["device"]),
             warmup_width=int(m["warmup_width"]),
             warmup_height=int(m["warmup_height"]),
@@ -447,3 +451,29 @@ def resolve_device(raw_device: str, logger=None):
             logger.warn(f"CUDA が利用できないため device={dev} から cpu へ切り替えます")
         return "cpu"
     return dev
+
+
+def resolve_inference_target(
+    model_cfg: ModelConfig,
+    use_cpu: bool = False,
+    device_override: str = "",
+    imgsz_override: int = -1,
+    logger=None,
+):
+    """use_cpu / device / imgsz の優先順位を解決し、(device, imgsz) を返す。"""
+    dev_override = str(device_override).strip()
+    if dev_override:
+        raw_device = dev_override
+    elif use_cpu:
+        raw_device = "cpu"
+    else:
+        raw_device = model_cfg.device
+
+    device = resolve_device(raw_device, logger=logger)
+    if int(imgsz_override) > 0:
+        imgsz = int(imgsz_override)
+    elif device == "cpu":
+        imgsz = model_cfg.cpu_imgsz
+    else:
+        imgsz = model_cfg.imgsz
+    return device, imgsz

@@ -37,8 +37,10 @@ realsense_camera:
 model:
   weights_path: "weights/best.pt"  # パッケージ基準の相対パス（絶対パスも指定可）
   conf_thresh: 0.65                # 検出信頼度の下限（もっと拾いたいときは 0.45 などに下げる）
-  imgsz: 416                       # 推論解像度 [px]（遠方を細かく見たい GPU 環境では 640 も可）
-  device: "auto"                   # "auto"=GPU優先・なければCPU / "0"=GPU0 / "cpu"=CPU固定
+  use_cpu: false                   # false=GPU 既定（CUDA なければ自動で CPU に切替） / true=CPU モード
+  device: "0"                      # GPU モード時に使うデバイス（"0"=GPU0 / "auto"=自動 / "cpu"=CPU）
+  imgsz: 640                       # GPU モード時の推論解像度 [px]
+  cpu_imgsz: 416                   # CPU モード時の推論解像度 [px]（軽量・高速化用）
   warmup_width: 640                # 起動時ウォームアップ用のダミー画像幅 [px]
   warmup_height: 480               # 起動時ウォームアップ用のダミー画像高さ [px]
 

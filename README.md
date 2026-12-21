@@ -41,13 +41,16 @@ ros2 launch realsense_perception perception.launch.py
 # rosbag / Unity 用（カメラなし）
 ros2 launch realsense_perception perception.launch.py use_camera:=false
 
+# CPU モードに切り替え（既定は GPU）
+ros2 launch realsense_perception perception.launch.py use_cpu:=true
+
 # 確認映像（別ターミナル）
 ros2 run rqt_image_view rqt_image_view /perception/debug_image/compressed
 ```
 
 ## 設定と出力トピック
 
-しきい値・解像度・カメラ高さ・トピック名は **`config/perception.yaml`** で変更できます（既定: `imgsz: 416` / `conf_thresh: 0.65` / `device: auto`）。
+しきい値・解像度・カメラ高さ・トピック名は **`config/perception.yaml`** で変更できます（既定: GPU / `imgsz: 640`・CPU 時 `416` / `conf_thresh: 0.65`）。
 
 | トピック | 内容 |
 |---|---|

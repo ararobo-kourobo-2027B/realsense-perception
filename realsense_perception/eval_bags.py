@@ -19,7 +19,7 @@ from .config_loader import (
     PerceptionConfig,
     load_dataset_tools_config,
     load_perception_config,
-    resolve_device,
+    resolve_inference_target,
 )
 from .estimator_3d import estimate_box_3d
 from .floor_plane import fit_floor_plane_invz
@@ -59,6 +59,7 @@ def evaluate_bag(
     t_cfg: DatasetToolsConfig,
     conf: float,
     device,
+    imgsz: int,
 ):
     """1 本の rosbag を評価して MP4 動画を書き出し、グリッド用タイルを返す。"""
     paired, cam_info = load_paired_bag_frames(bag_path, t_cfg.topics, t_cfg.bag)
@@ -83,7 +84,7 @@ def evaluate_bag(
         dep = decode_depth(msg_d)
 
         t0 = time.perf_counter()
-        result = model.predict(bgr, conf=conf, imgsz=p_cfg.model.imgsz, device=device, verbose=False)[0]
+        result = model.predict(bgr, conf=conf, imgsz=imgsz, device=device, verbose=False)[0]
         floor_mm = fit_floor_plane_invz(bgr, dep, p_cfg.floor_fit) if len(result.boxes) > 0 else None
 
         dets = []
@@ -134,7 +135,9 @@ def main():
         default=os.path.join(os.path.expanduser("~"), "realsense_datasets", "perception"),
     )
     parser.add_argument("--conf", type=float, default=None, help="信頼度しきい値（未指定時は YAML 設定）")
-    parser.add_argument("--device", default=None, help="auto / 0 / cpu（未指定時は YAML 設定）")
+    parser.add_argument("--cpu", action="store_true", help="CPU モードで評価する（既定は GPU モード）")
+    parser.add_argument("--imgsz", type=int, default=-1, help="推論解像度の上書き（未指定時は GPU=640 / CPU=416）")
+    parser.add_argument("--device", default=None, help="0 / auto / cpu（未指定時は YAML 設定）")
     args = parser.parse_args()
 
     p_cfg = load_perception_config(args.config)
@@ -142,7 +145,14 @@ def main():
 
     model_path = args.model or p_cfg.model.weights_path
     conf = args.conf if args.conf is not None else t_cfg.eval.default_conf
-    device = resolve_device(args.device or p_cfg.model.device)
+    device, imgsz = resolve_inference_target(
+        p_cfg.model,
+        use_cpu=(args.cpu or p_cfg.model.use_cpu),
+        device_override=(args.device or ""),
+        imgsz_override=args.imgsz,
+    )
+    mode_label = "CPU" if device == "cpu" else f"GPU:{device}"
+    print(f"評価開始: mode={mode_label}, imgsz={imgsz}, conf={conf}")
 
     vid_dir = os.path.join(args.out_dir, "videos")
     os.makedirs(vid_dir, exist_ok=True)
@@ -155,11 +165,11 @@ def main():
 
     model = YOLO(model_path)
     dummy = np.zeros((p_cfg.model.warmup_height, p_cfg.model.warmup_width, 3), dtype=np.uint8)
-    model.predict(dummy, imgsz=p_cfg.model.imgsz, device=device, verbose=False)
+    model.predict(dummy, imgsz=imgsz, device=device, verbose=False)
 
     rows = []
     for bp in bag_dirs:
-        tiles = evaluate_bag(model, os.path.basename(bp), bp, vid_dir, p_cfg, t_cfg, conf, device)
+        tiles = evaluate_bag(model, os.path.basename(bp), bp, vid_dir, p_cfg, t_cfg, conf, device, imgsz)
         if tiles is not None:
             rows.append(np.hstack(tiles))
 

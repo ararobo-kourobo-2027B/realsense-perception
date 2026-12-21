@@ -7,6 +7,9 @@
   # rosbag 再生や Unity シミュレータと組み合わせるとき（カメラ起動なし）
   ros2 launch realsense_perception perception.launch.py use_camera:=false
 
+  # CPU モードに切り替えるとき（既定は GPU モード、CUDA がなければ自動で CPU に切替）
+  ros2 launch realsense_perception perception.launch.py use_cpu:=true
+
   # 信頼度やカメラ高さをその場だけ上書きするとき
   ros2 launch realsense_perception perception.launch.py conf_thresh:=0.50 camera_height_m:=0.50
 """
@@ -56,6 +59,12 @@ def _build_actions(context):
 
     # 明示指定された launch 引数のみノードパラメータとして上書き（未指定は YAML を使用）
     node_params = {"config_file": cfg_path}
+    use_cpu_arg = LaunchConfiguration("use_cpu").perform(context).strip().lower()
+    if use_cpu_arg in ("true", "1", "yes"):
+        node_params["use_cpu"] = True
+    elif use_cpu_arg in ("false", "0", "no"):
+        node_params["use_cpu"] = False
+
     float_overrides = ["conf_thresh", "camera_height_m", "camera_pitch_deg"]
     int_overrides = ["imgsz"]
     str_overrides = ["device", "model_path"]
@@ -100,8 +109,21 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument("model_path", default_value="", description="YOLO 重みファイルの上書きパス"),
             DeclareLaunchArgument("conf_thresh", default_value="", description="信頼度しきい値の上書き（例: 0.65）"),
-            DeclareLaunchArgument("imgsz", default_value="", description="推論解像度の上書き（例: 416）"),
-            DeclareLaunchArgument("device", default_value="", description="推論デバイス上書き（auto / 0 / cpu）"),
+            DeclareLaunchArgument(
+                "use_cpu",
+                default_value="",
+                description="CPU モード切替（true=CPU / false=GPU、未指定時は YAML 設定 = false）",
+            ),
+            DeclareLaunchArgument(
+                "imgsz",
+                default_value="",
+                description="推論解像度の上書き（未指定時は GPU=640 / CPU=416）",
+            ),
+            DeclareLaunchArgument(
+                "device",
+                default_value="",
+                description="推論デバイス上書き（0 / auto / cpu、未指定時は YAML 設定 = 0）",
+            ),
             DeclareLaunchArgument("camera_height_m", default_value="", description="固定カメラの床からの高さ [m]"),
             DeclareLaunchArgument("camera_pitch_deg", default_value="", description="固定カメラの下向き角度 [deg]"),
             OpaqueFunction(function=_build_actions),

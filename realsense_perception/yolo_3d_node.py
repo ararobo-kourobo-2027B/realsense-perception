@@ -27,7 +27,7 @@ from visualization_msgs.msg import MarkerArray
 from .config_loader import (
     load_perception_config,
     resolve_asset_path,
-    resolve_device,
+    resolve_inference_target,
 )
 from .estimator_3d import estimate_box_3d
 from .floor_plane import fit_floor_plane_invz
@@ -44,21 +44,22 @@ class RealSenseYolo3DNode(Node):
 
         # 空文字・負値などの未指定値は YAML の値をそのまま使うためのセンチネル
         self.declare_parameter("config_file", "")
+        cfg_file = str(self.get_parameter("config_file").value).strip()
+        self.cfg = load_perception_config(cfg_file or None)
+
         self.declare_parameter("model_path", "")
         self.declare_parameter("color_topic", "")
         self.declare_parameter("depth_topic", "")
         self.declare_parameter("camera_info_topic", "")
         self.declare_parameter("conf_thresh", -1.0)
         self.declare_parameter("imgsz", -1)
+        self.declare_parameter("use_cpu", self.cfg.model.use_cpu)
         self.declare_parameter("device", "")
         self.declare_parameter("camera_height_m", -1.0)
         self.declare_parameter("camera_pitch_deg", -999.0)
         self.declare_parameter("publish_debug", True)
         self.declare_parameter("qos_reliable", False)
         self.declare_parameter("use_qos_from_yaml", True)
-
-        cfg_file = str(self.get_parameter("config_file").value).strip()
-        self.cfg = load_perception_config(cfg_file or None)
 
         # CLI / launch 引数で明示された項目だけ YAML を上書き
         model_override = str(self.get_parameter("model_path").value).strip()
@@ -67,11 +68,16 @@ class RealSenseYolo3DNode(Node):
         conf_override = float(self.get_parameter("conf_thresh").value)
         self.conf_thresh = conf_override if conf_override >= 0.0 else self.cfg.model.conf_thresh
 
-        imgsz_override = int(self.get_parameter("imgsz").value)
-        self.imgsz = imgsz_override if imgsz_override > 0 else self.cfg.model.imgsz
-
+        use_cpu = bool(self.get_parameter("use_cpu").value)
         dev_override = str(self.get_parameter("device").value).strip()
-        self.device = resolve_device(dev_override or self.cfg.model.device, logger=self.get_logger())
+        imgsz_override = int(self.get_parameter("imgsz").value)
+        self.device, self.imgsz = resolve_inference_target(
+            self.cfg.model,
+            use_cpu=use_cpu,
+            device_override=dev_override,
+            imgsz_override=imgsz_override,
+            logger=self.get_logger(),
+        )
 
         height_override = float(self.get_parameter("camera_height_m").value)
         pitch_override = float(self.get_parameter("camera_pitch_deg").value)
@@ -92,8 +98,9 @@ class RealSenseYolo3DNode(Node):
             qos_reliable = bool(self.get_parameter("qos_reliable").value)
 
         # YOLO モデルを読み込み、初回遅延を防ぐためウォームアップ推論を実施
+        mode_label = "CPU" if self.device == "cpu" else f"GPU:{self.device}"
         self.get_logger().info(
-            f"モデル読み込み中: {model_path} (device={self.device}, imgsz={self.imgsz}, conf={self.conf_thresh})"
+            f"モデル読み込み中: {model_path} (mode={mode_label}, imgsz={self.imgsz}, conf={self.conf_thresh})"
         )
         self.model = YOLO(model_path)
         dummy = np.zeros((self.cfg.model.warmup_height, self.cfg.model.warmup_width, 3), dtype=np.uint8)
