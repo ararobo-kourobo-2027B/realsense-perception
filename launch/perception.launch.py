@@ -1,14 +1,14 @@
-"""RealSense カメラ（任意）と YOLO 3D 認識ノードをまとめて起動する launch ファイル。
+"""RealSense カメラ（既定で同時起動）と YOLO 3D 認識ノードをまとめて起動する launch ファイル。
 
 使用例:
-  # rosbag 再生や Unity シミュレータと組み合わせるとき（既定: カメラ起動なし）
+  # 実機 RealSense カメラ + YOLO 3D ノードを一括起動（既定値: config/perception.yaml）
   ros2 launch realsense_perception perception.launch.py
 
-  # 実機 RealSense カメラも同時に起動するとき
-  ros2 launch realsense_perception perception.launch.py use_camera:=true
+  # rosbag 再生や Unity シミュレータと組み合わせるとき（カメラ起動なし）
+  ros2 launch realsense_perception perception.launch.py use_camera:=false
 
   # 信頼度やカメラ高さをその場だけ上書きするとき
-  ros2 launch realsense_perception perception.launch.py conf_thresh:=0.65 camera_height_m:=0.50
+  ros2 launch realsense_perception perception.launch.py conf_thresh:=0.50 camera_height_m:=0.50
 """
 
 import os
@@ -33,10 +33,13 @@ def _build_actions(context):
 
     actions = []
 
-    # use_camera:=true の場合のみ実機 RealSense ノードを起動
-    use_camera = LaunchConfiguration("use_camera").perform(context).strip().lower() == "true"
+    # use_camera が未指定のときは perception.yaml の realsense_camera.enable を採用
+    rs_cfg = cfg["realsense_camera"]
+    use_camera_arg = LaunchConfiguration("use_camera").perform(context).strip().lower()
+    use_camera = (
+        use_camera_arg == "true" if use_camera_arg else bool(rs_cfg.get("enable", True))
+    )
     if use_camera:
-        rs_cfg = cfg["realsense_camera"]
         rs_share = get_package_share_directory("realsense2_camera")
         actions.append(
             IncludeLaunchDescription(
@@ -87,8 +90,8 @@ def generate_launch_description():
         [
             DeclareLaunchArgument(
                 "use_camera",
-                default_value="false",
-                description="true にすると実機 RealSense（realsense2_camera）も同時起動します",
+                default_value="",
+                description="実機 RealSense 同時起動の上書き（true / false、未指定時は YAML 設定 = true）",
             ),
             DeclareLaunchArgument(
                 "config_file",

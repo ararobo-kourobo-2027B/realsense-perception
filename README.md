@@ -71,33 +71,36 @@ source ~/ros2_ws/install/setup.bash
 
 ## 使い方
 
-### A. rosbag 再生 / Unity シミュレータで動かす
+### A. 実機 RealSense カメラ ＋ 認識ノードを一括起動（普段はこれだけ！）
 ```bash
-# ターミナル 1: 認識ノードだけ起動
 source /opt/ros/jazzy/setup.bash
 source ~/ros2_ws/install/setup.bash
-ros2 launch realsense_perception perception.launch.py conf_thresh:=0.65
+ros2 launch realsense_perception perception.launch.py
+```
 
-# ターミナル 2: 録画データを流す（Unity 起動中は不要）
-source /opt/ros/jazzy/setup.bash
-ros2 bag play ~/realsense_bags/bucket_test_06
-
-# ターミナル 3: 枠と距離入りの映像を見る
+確認映像を見るとき（別ターミナル）:
+```bash
 source /opt/ros/jazzy/setup.bash
 ros2 run rqt_image_view rqt_image_view /perception/debug_image/compressed
 ```
 
-### B. 実機 RealSense カメラと一緒に起動する
+### B. rosbag 再生 / Unity シミュレータで動かす（カメラ起動なし）
 ```bash
+# ターミナル 1: 認識ノードだけ起動
 source /opt/ros/jazzy/setup.bash
 source ~/ros2_ws/install/setup.bash
-ros2 launch realsense_perception perception.launch.py use_camera:=true conf_thresh:=0.65
+ros2 launch realsense_perception perception.launch.py use_camera:=false
+
+# ターミナル 2: 録画データを流す（Unity 起動中は不要）
+source /opt/ros/jazzy/setup.bash
+ros2 bag play ~/realsense_bags/bucket_test_06
 ```
 
 ### C. よくある調整（`config/perception.yaml` を編集 or 起動時引数）
-- GPU なしノートで重いとき: `imgsz:=416` を付ける（GPU/CPU は自動判定）
+- 既定値: `use_camera: true` / `conf_thresh: 0.65` / `imgsz: 416` / `device: auto`（GPU・CPU 自動判定）
+- GPU 環境でより細かく見たいとき: `imgsz:=640`
 - ロボットに固定搭載するとき: `camera_height_m:=0.50 camera_pitch_deg:=25.0`
-- 誤検出を減らしたいとき: `conf_thresh:=0.65`
+- もっと拾いたい / 誤検出を減らしたいとき: `conf_thresh:=0.45` など
 
 ### D. RealSense で rosbag を録画する
 ```bash

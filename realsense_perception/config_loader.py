@@ -78,6 +78,7 @@ class RosConfig:
 
 @dataclass(frozen=True)
 class RealSenseCameraConfig:
+    enable: bool
     color_profile: str
     depth_profile: str
     align_depth: bool
@@ -244,6 +245,7 @@ def load_perception_config(config_path: Optional[str] = None) -> PerceptionConfi
             fps_ema_alpha=float(r["fps_ema_alpha"]),
         ),
         realsense_camera=RealSenseCameraConfig(
+            enable=bool(rc.get("enable", True)),
             color_profile=str(rc["color_profile"]),
             depth_profile=str(rc["depth_profile"]),
             align_depth=bool(rc["align_depth"]),

@@ -24,8 +24,9 @@ ros:
   debug_queue_depth: 1                             # 確認画像の送信キュー数
   fps_ema_alpha: 0.2                               # FPS 表示の平滑化係数（0.0〜1.0、大きいほど敏感）
 
-# 実機 RealSense 起動設定（launch 時に use_camera:=true の場合に使用）
+# 実機 RealSense 起動設定
 realsense_camera:
+  enable: true                   # true=launch 時に実機 RealSense も同時起動（rosbag/Unity 時は use_camera:=false）
   color_profile: "640x480x15"    # 解像度xFPS（15fps に絞って CPU・帯域を節約）
   depth_profile: "640x480x15"    # 解像度xFPS
   align_depth: true              # 深度画素をカラー画像座標へ合わせる
@@ -35,8 +36,8 @@ realsense_camera:
 # YOLO 推論モデル設定
 model:
   weights_path: "weights/best.pt"  # パッケージ基準の相対パス（絶対パスも指定可）
-  conf_thresh: 0.45                # 検出信頼度の下限（誤検出が多いときは 0.60〜0.65 に上げる）
-  imgsz: 640                       # 推論解像度 [px]（CPU で重いときは 416 にすると高速）
+  conf_thresh: 0.65                # 検出信頼度の下限（もっと拾いたいときは 0.45 などに下げる）
+  imgsz: 416                       # 推論解像度 [px]（遠方を細かく見たい GPU 環境では 640 も可）
   device: "auto"                   # "auto"=GPU優先・なければCPU / "0"=GPU0 / "cpu"=CPU固定
   warmup_width: 640                # 起動時ウォームアップ用のダミー画像幅 [px]
   warmup_height: 480               # 起動時ウォームアップ用のダミー画像高さ [px]
