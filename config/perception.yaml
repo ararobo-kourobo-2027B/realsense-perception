@@ -28,8 +28,8 @@ ros:
 # 実機 RealSense 起動設定
 realsense_camera:
   enable: true                   # true=launch 時に実機 RealSense も同時起動（rosbag/Unity 時は use_camera:=false）
-  color_profile: "640x480x15"    # 解像度xFPS（15fps に絞って CPU・帯域を節約）
-  depth_profile: "640x480x15"    # 解像度xFPS
+  color_profile: "640x480x30"    # 解像度xFPS（Jetson で重いときは 640x480x15 に下げる）
+  depth_profile: "640x480x30"    # 解像度xFPS
   align_depth: true              # 深度画素をカラー画像座標へ合わせる
   enable_sync: true              # カラーと深度の撮影時刻を同期する
   enable_pointcloud: false       # 点群配信は重いので OFF
